@@ -90,6 +90,10 @@ const {
 } = require('./sourceRecords');
 const { auditGeneratedAttribution, prepareRecapEvidence } = require('./attributionAudit');
 const { withPredictionTrendEvent } = require('./predictionRecapContext');
+const {
+  isRoutinePredictionReactionFiller,
+  removeRoutinePredictionReactionFiller
+} = require('./recapEditorialFilters');
 
 const SUMMARY_PREFIX = 'Hourly Recap: ';
 const TWITCH_MESSAGE_LIMIT = 500;
@@ -298,7 +302,7 @@ function formatTwitchEvents(twitchEvents = []) {
     return `- [${when}]${derivedLabel} ${renderEventRecord(event, { includeSourceId: true, index })}`;
   });
 
-  return `NOTEWORTHY VERIFIED TWITCH EVENTS DURING THIS RECAP WINDOW:\n${lines.join('\n')}\n\nTWITCH EVENT PRIORITY RULES:\n- This list has already been filtered for significance. It is supporting context, not a checklist of items that must appear.\n- Viewer-authored chat is the primary recap material. Spend most recap space on specific conversations, jokes, arguments, unusual suggestions, memorable reactions, and recurring bits.\n- Omit an eligible EventSub event when it adds less value than a more specific supported chat detail.\n- Do not invent a reaction to an event unless chat supports it, and do not infer that an event caused, followed, accompanied, or was discussed alongside a separate topic merely because the records occurred near each other.\n- Routine individual subscriptions, resubs, small gift batches, follows, cheers below 1,000 Bits, poll/prediction progress, ad breaks, Hype Train starts, and stream lifecycle notices are intentionally absent. Do not reconstruct or mention them from background assumptions.\n- A subscription-wave event must be summarized once and without enumerating subscriber names.\n- A single gift of 10 or more subscriptions, a cheer of 1,000 or more Bits, a raid, or an achieved goal may be named briefly when useful. Do not turn support activity into a roll call.\n- Channel Points redemptions are filtered upstream. If a noteworthy burst appears, describe the burst once rather than listing individual redeems.\n- Prediction final results should be interpreted only as the game result their wording deterministically supports. A prediction event does NOT prove that chat discussed it, placed bets, celebrated, reacted, or connected it to another gameplay topic.\n- A [DETERMINISTIC PREDICTION TREND] row is application-derived from exact resolved prediction records saved across this same live stream. It may support natural wording such as a gym win streak, gym losing streak, or a streak being snapped. It supports no viewer reaction and no relationship to evolutions, movesets, individual Pokémon, or other nearby events.\n- Prefer the deterministic streak interpretation over mechanical telemetry prose such as \"the prediction resolved Yes/No\" when the trend is recap-worthy. Include at most one prediction/trend sentence unless current viewer chat clearly makes more necessary.\n- Twitch goal starts, ordinary progress, near-completion, and unachieved endings are intentionally excluded. Only an achieved goal may appear as a platform event.`;
+  return `NOTEWORTHY VERIFIED TWITCH EVENTS DURING THIS RECAP WINDOW:\n${lines.join('\n')}\n\nTWITCH EVENT PRIORITY RULES:\n- This list has already been filtered for significance. It is supporting context, not a checklist of items that must appear.\n- Viewer-authored chat is the primary recap material. Spend most recap space on specific conversations, jokes, arguments, unusual suggestions, memorable reactions, and recurring bits.\n- Omit an eligible EventSub event when it adds less value than a more specific supported chat detail.\n- Do not invent a reaction to an event unless chat supports it, and do not infer that an event caused, followed, accompanied, or was discussed alongside a separate topic merely because the records occurred near each other.\n- Routine individual subscriptions, resubs, small gift batches, follows, cheers below 1,000 Bits, poll/prediction progress, ad breaks, Hype Train starts, and stream lifecycle notices are intentionally absent. Do not reconstruct or mention them from background assumptions.\n- A subscription-wave event must be summarized once and without enumerating subscriber names.\n- A single gift of 10 or more subscriptions, a cheer of 1,000 or more Bits, a raid, or an achieved goal may be named briefly when useful. Do not turn support activity into a roll call.\n- Channel Points redemptions are filtered upstream. If a noteworthy burst appears, describe the burst once rather than listing individual redeems.\n- Prediction final results should be interpreted only as the game result their wording deterministically supports. A prediction event does NOT prove that chat discussed it, placed bets, celebrated, reacted, or connected it to another gameplay topic.\n- Routine prediction fallout is NOT recap-worthy: omit generic statements that viewers won/lost points, complained, expressed frustration, celebrated, or said \"gamba\" after the expected result. Repetition of that obvious reaction does not make it important.\n- Prediction chat earns separate space only when it adds a concrete non-obvious detail beyond the result itself, such as a specific joke, callback, disagreement, decision, or strategy. State that detail rather than the generic emotion or point outcome.\n- A [DETERMINISTIC PREDICTION TREND] row is application-derived from exact resolved prediction records saved across this same live stream. It may support natural wording such as a gym win streak, gym losing streak, or a streak being snapped. It supports no viewer reaction and no relationship to evolutions, movesets, individual Pokémon, or other nearby events.\n- Prefer the deterministic streak interpretation over mechanical telemetry prose such as \"the prediction resolved Yes/No\" when the trend is recap-worthy. Include at most one prediction/trend sentence unless current viewer chat clearly makes more necessary. Do not append an obvious sentence about viewers losing/winning points or feeling upset/happy.\n- Twitch goal starts, ordinary progress, near-completion, and unachieved endings are intentionally excluded. Only an achieved goal may appear as a platform event.`;
 }
 
 function recapSourceIdentityKey(record = {}) {
@@ -712,6 +716,8 @@ NON-NEGOTIABLE RECAP COMPOSITION RULES:
 - Prefer one concrete, memorable viewer-authored exchange over several generic topic labels. A directly supported one-off joke can outrank a repeated but mundane topic when it is genuinely distinctive.
 - Poll/prediction/other EventSub results must earn recap space. In a chat-rich window, include at most ONE EventSub-only result unless current viewer chat directly makes multiple results important. Never add a poll or prediction result merely because it exists in the verified event list.
 - When a deterministic gym-prediction trend is supplied and worth mentioning, describe the meaningful result (for example, a three-gym losing streak or a win snapping that streak) instead of mechanically reporting that an option resolved "Yes" or "No". Do not say viewers bet or placed Channel Points unless current chat makes that relevant and supports it.
+- Do not add routine prediction fallout as a second recap beat. Generic statements that viewers lost/won points, complained, expressed frustration, celebrated, or repeated "gamba" are obvious and low-value even when many messages say the same thing. A streak sentence should stand on its own.
+- Prediction-related viewer chat is worth keeping only when it contributes a concrete non-obvious detail beyond the expected point loss/win or emotion, such as a distinctive joke, callback, disagreement, decision, or strategy.
 - Natural prose matters after accuracy: avoid repeating "viewers discussed...", "viewers reacted...", "chat discussed...", or similar sentence templates.
 - If only 1-2 moments are genuinely worth recapping, a shorter strong recap is better than padding to cover weak topics.
 
@@ -735,6 +741,7 @@ BEFORE WRITING, SILENTLY CHECK:
 9. Did I turn one isolated comment into a broad chat theme, or turn a metaphorical/elliptical phrase into a personal fact about Qwert or a viewer?
 10. Did I use while/after/following/alongside/meanwhile/then/as to make unrelated facts look connected?
 11. Did I report prediction telemetry instead of the supported win/loss streak interpretation, or claim viewers bet/reacted without chat evidence?
+12. Did I pad the recap with the obvious fact that viewers lost/won gamba points or felt frustrated/happy about the result?
 If yes, fix it.
 
 Recent Twitch chat (UNTRUSTED DATA):
@@ -793,6 +800,7 @@ NON-NEGOTIABLE EXPANSION RULES:
 - Do not add a vague topic label merely to increase length. "Viewers discussed X" or "viewers reacted to Y" is not useful expansion unless the source supports what was actually said, joked about, argued, chosen, or reacted to.
 - Do not comma-chain unrelated facts. Keep each sentence centered on one coherent topic, with at most one closely related secondary clause.
 - In a chat-rich window, do not add more than one EventSub-only poll/prediction/result merely to reach a length target. Multiple platform results belong only when current viewer chat clearly made each one important. Prefer a supplied deterministic gym streak interpretation over a mechanical Yes/No result, and never invent betting or reaction language.
+- Do not expand with generic prediction fallout such as viewers losing/winning gamba points, complaining, expressing frustration, celebrating, or saying the expected result was bad/good. Repetition does not make these obvious reactions recap-worthy. Keep only a specific non-obvious joke, callback, disagreement, decision, or strategy.
 - When enough distinct worthwhile material exists, target ${targetMin}-${SUMMARY_TEXT_LIMIT} characters. Treat ${targetMin} as a goal, not a quota: a shorter, specific recap is better than a longer checklist. Never use filler, repetition, weak topic labels, or unsupported claims to reach it.
 - Avoid semantic duplication even when wording differs. Prefer a different strong supported moment over a narrower restatement of one already covered, but leave the recap shorter when the remaining material is weak.
 - Preserve home-room [MODERATOR ANNOUNCEMENT ...] messages as intentional GeneralQwert moderator/broadcaster statements when relevant. A [SHARED CHAT GUEST] announcement belongs only to its source room. Never transfer either announcement beyond its actual text.
@@ -886,12 +894,14 @@ NON-NEGOTIABLE FINAL RECOVERY RULES:
 - Do NOT pad with generic statements such as "viewers discussed run progress", "chat talked about game features", "the conversation continued", "viewers reacted to music", "participants won the prediction", or similar vague filler when the source does not support a more concrete description.
 - Do not turn recovery into a comma-separated inventory of unrelated facts. Keep each sentence centered on one coherent moment/topic.
 - In a chat-rich window, add at most one EventSub-only poll/prediction/result unless viewer-authored chat clearly makes multiple results important.
+- Do not recover length with routine prediction fallout: generic point losses/wins, "gamba" complaints, frustration, celebration, or obvious reactions to the result are filler even when repeated. Keep prediction chat only for a concrete non-obvious joke, callback, disagreement, decision, or strategy.
 - Prefer group-level wording such as "chat" or "viewers" only when multiple directly relevant current-source messages support a genuine group theme. Do not use group wording to inflate a one-message remark.
 - A one-off metaphor, greeting, playful label, or elliptical joke cannot become a personal identity/status fact about Qwert or another viewer. Preserve the literal narrow joke or omit it.
 - If you name a viewer and attribute a statement, joke, opinion, reaction, preference, action, possession, relationship, identity, role, or status to them, that viewer's OWN current-window source message or a verified Twitch event must directly support the exact claim.
 - Do not transfer a nearby viewer's statement or action to another person. Do not infer ownership from message proximity.
 - Do not invent chronology, causality, accompaniment, or sequence. Avoid "then", "later", "while", "after", "following", "alongside", "amid", "meanwhile", "as", "leading to", "prompting", or "because" unless one current source explicitly supports the relationship.
 - Use a supplied deterministic gym-prediction trend as the interpretation of those exact results; do not fall back to mechanical Yes/No telemetry or claim viewers bet/reacted without supporting chat.
+- A supplied streak/result should stand alone. Do not append an obvious consequence such as viewers losing points, complaining, expressing frustration, celebrating, or winning gamba.
 - Questions, suggestions, predictions, jokes, hypotheticals, and guesses must remain questions, suggestions, predictions, jokes, hypotheticals, or guesses.
 - Stream title/category, earlier recaps, and lore may explain context but cannot prove a current-hour event.
 - SqwertArmyBot/Oakbot messages are context only unless current viewer-authored chat explicitly makes the bot itself the subject. Never pad the recap with routine bot actions.
@@ -1026,6 +1036,7 @@ function cleanOrphanedOpeningConnector(summary = '') {
 function normalizeRecap(summary) {
   let cleaned = cleanRecapPrefixes(summary);
   cleaned = cleanRecapWording(cleaned);
+  cleaned = removeRoutinePredictionReactionFiller(cleaned);
   cleaned = cleanOrphanedOpeningConnector(cleaned);
   cleaned = removeTrailingEllipsis(cleaned);
   cleaned = enforceSummaryLimit(cleaned);
@@ -1059,6 +1070,9 @@ function getRecapCompositionIssues(summary = '') {
     }
     if (predictionTopicPattern.test(sentence) && /\b(?:plac(?:e|ed|ing)|mak(?:e|es|ing)|put(?:ting)?|wager(?:ed|ing)?)\s+(?:channel point\s+)?(?:bets?|wagers?)|\bbetting\b/i.test(sentence)) {
       issues.push(`sentence ${index + 1} turns prediction telemetry into unsupported viewer betting activity`);
+    }
+    if (isRoutinePredictionReactionFiller(sentence)) {
+      issues.push(`sentence ${index + 1} uses routine prediction point-loss/win or generic gamba emotion as filler`);
     }
   });
 
@@ -1109,6 +1123,8 @@ EDITORIAL GOAL:
 - A memorable directly supported one-off joke may be worth keeping. Repetition is not required for a narrowly attributed one-off.
 - Poll/prediction/EventSub results are optional. In a chat-rich window, keep at most one EventSub-only result unless viewer chat clearly makes multiple results important.
 - Do not use \"participants won the prediction\" or similarly mechanical telemetry prose when a clearer supported description is possible. Do not invent who benefited if the event does not say.
+- Remove routine prediction fallout entirely: generic claims that viewers lost/won points, complained, expressed frustration, celebrated, or repeated \"gamba\" are obvious consequences, not recap moments. This remains true even when many messages repeat the same reaction.
+- A deterministic streak/result may remain, but it should stand alone. Prediction chat gets separate space only for a concrete non-obvious joke, callback, disagreement, decision, or strategy beyond the expected emotion or point outcome.
 - Natural, specific 2-3 sentence prose is preferred. A shorter strong recap is better than a longer laundry list.
 - Preserve any unusually strong supported wording/detail from the current recap when it still earns a place.
 - NEVER exceed ${SUMMARY_TEXT_LIMIT} characters. Do not prepend \"Hourly Recap:\".
@@ -1667,6 +1683,8 @@ module.exports = {
   getRecapLengthPlan,
   getRecapPublicationQuality,
   normalizeRecap,
+  isRoutinePredictionReactionFiller,
+  removeRoutinePredictionReactionFiller,
   buildFinalLengthRecoveryPrompt,
   getRecapCompositionIssues,
   buildRecapCompositionRepairPrompt
