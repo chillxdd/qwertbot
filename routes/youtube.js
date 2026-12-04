@@ -8,6 +8,7 @@ const YouTubeConfig = require('../models/YouTubeConfig');
 const YouTubeNativeCommandConfig = require('../models/YouTubeNativeCommandConfig');
 const { normalizeCommandTrigger } = require('../features/youtube/pure');
 const { DEFAULT_NATIVE_RESPONSE } = require('../services/youtubeCommands');
+const { normalizeInterResponseDelay } = require('../shared/commandSequence');
 
 const MAX_MESSAGE_LENGTH = 200;
 const TRIGGER_PATTERN = /^![a-z0-9][a-z0-9_-]{0,49}$/i;
@@ -167,7 +168,7 @@ function registerYouTubeRoutes(app, { requireModSession, getDatabaseConnected, y
         throw new Error(`${duplicate} is already used by another YouTube custom command.`);
       }
       const responses = cleanResponses(req.body?.responses);
-      const responseMode = ['equal', 'weighted'].includes(req.body?.responseMode) ? req.body.responseMode : 'equal';
+      const responseMode = ['equal', 'weighted', 'all'].includes(req.body?.responseMode) ? req.body.responseMode : 'equal';
       const responseWeights = responseMode === 'weighted'
         ? responses.map((_, index) => Math.max(0, Number(req.body?.responseWeights?.[index] ?? 1)))
         : [];
@@ -181,11 +182,12 @@ function registerYouTubeRoutes(app, { requireModSession, getDatabaseConnected, y
         responses,
         responseMode,
         responseWeights,
-        avoidImmediateRepeat: Boolean(req.body?.avoidImmediateRepeat),
+        avoidImmediateRepeat: responseMode !== 'all' && Boolean(req.body?.avoidImmediateRepeat),
         userLevel: ['everyone', 'member', 'moderator', 'owner'].includes(req.body?.userLevel) ? req.body.userLevel : 'everyone',
         probability: Math.max(0, Math.min(100, Number(req.body?.probability ?? 100))),
         cooldownSeconds: Math.max(0, Math.min(86400, Math.floor(Number(req.body?.cooldownSeconds ?? 5)))),
         responseDelaySeconds: Math.max(0, Math.min(30, Number(req.body?.responseDelaySeconds ?? 0))),
+        interResponseDelaySeconds: normalizeInterResponseDelay(req.body?.interResponseDelaySeconds),
         enabled: req.body?.enabled !== false
       };
       let saved;

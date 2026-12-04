@@ -54,13 +54,26 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     return queue || null;
   }
 
+  // One queue entry represents the whole ordered invocation. Advance only
+  // after confirmed delivery of its current message, so retries never reorder it.
+  function removeItem(queue, key, reason = '') {
+    const item = queue.get(key);
+    if (!item) return;
+    queue.delete(key);
+    if (item.batch) {
+      const { index, texts, resolve } = item.batch;
+      resolve({ sent: index > 0, queued: false, sentCount: index, total: texts.length,
+        partial: index < texts.length, ...(reason ? { reason } : {}) });
+    }
+  }
+
   function pruneChat(liveChatId) {
     const id = String(liveChatId || '');
     const queue = chatQueue(id, false);
     if (!queue) return;
     const current = now();
     for (const [key, item] of queue.entries()) {
-      if (Number(item.expiresAt || 0) <= current) queue.delete(key);
+      if (Number(item.expiresAt || 0) <= current && !item.sending) removeItem(queue, key, 'expired');
     }
     if (!queue.size) pendingByChat.delete(id);
   }
@@ -94,7 +107,7 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     return `${kind || 'command'}:${now()}:${sequence}`;
   }
 
-  function enqueue(liveChatId, text, options = {}, reason = 'worker-unavailable', attempts = 0) {
+  function enqueue(liveChatId, text, options = {}, reason = 'worker-unavailable', attempts = 0, batch = null) {
     const id = String(liveChatId || '');
     const kind = options.kind === 'timer' ? 'timer' : 'command';
     const queue = chatQueue(id, true);
@@ -112,7 +125,7 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     while (actualQueue.size >= MAX_PENDING_PER_CHAT) {
       const oldestKey = actualQueue.keys().next().value;
       if (oldestKey === undefined) break;
-      actualQueue.delete(oldestKey);
+      removeItem(actualQueue, oldestKey, 'queue-capacity');
     }
 
     actualQueue.set(key, {
@@ -125,7 +138,8 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
       expiresAt: now() + ttlFor(kind),
       attempts: Math.max(0, Math.floor(Number(attempts || 0))),
       nextAttemptAt: attempts > 0 ? now() + retryDelayFor(attempts) : now(),
-      reason
+      reason,
+      batch
     });
     return { sent: false, queued: true, deduped: false, liveChatId: id, reason };
   }
@@ -155,11 +169,29 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     }
   }
 
+  async function deliverSequence(liveChatId, texts, { delayMs = 1000 } = {}) {
+    const id = String(liveChatId || '');
+    const messages = Array.isArray(texts) ? texts.map(String).filter(Boolean) : [];
+    if (!messages.length || messages.length > 25) throw new Error('Ordered commands require 1-25 messages.');
+    const state = deliveryState(id, 'command');
+    if (state !== 'connected' && !QUEUEABLE_STATES.has(state)) throw new Error('YouTube live chat worker is not available.');
+    const interval = Math.max(1000, Math.min(30000, Number(delayMs) || 1000));
+    return new Promise((resolve, reject) => {
+      const batch = { texts: messages, index: 0, delayMs: interval, resolve };
+      try {
+        enqueue(id, messages[0], { kind: 'command' }, 'ordered-command', 0, batch);
+        // Even without a reconnection, expiry must release the invocation lock.
+        scheduleFlush(id, state === 'connected' ? 1000 : COMMAND_TTL_MS);
+        if (state === 'connected') void flush(id).catch((err) => {
+          warn(`[YouTube Delivery] Ordered flush failed for ${id}: ${err?.message || err}`);
+        });
+      } catch (err) { reject(err); }
+    });
+  }
+
   async function flush(liveChatId) {
     const id = String(liveChatId || '');
     if (!id || flushing.has(id)) return { sentCount: 0, remaining: chatQueue(id, false)?.size || 0 };
-    const queueForState = chatQueue(id, false);
-    if (queueForState?.size && ![...queueForState.values()].some((item) => deliveryState(id, item.kind) === 'connected')) return { sentCount: 0, remaining: queueForState.size };
     pruneChat(id);
     const queue = chatQueue(id, false);
     if (!queue?.size) return { sentCount: 0, remaining: 0 };
@@ -169,10 +201,11 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     try {
       let soonestRetryAt = 0;
       for (const [key, item] of [...queue.entries()]) {
+        if (queue.get(key) !== item || pendingByChat.get(id) !== queue) continue;
         if (deliveryState(id, item.kind) !== 'connected') continue;
         const current = now();
         if (Number(item.expiresAt || 0) <= current) {
-          queue.delete(key);
+          removeItem(queue, key, 'expired');
           continue;
         }
         if (Number(item.nextAttemptAt || 0) > current) {
@@ -180,14 +213,25 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
           continue;
         }
         try {
+          item.sending = true;
           await sendNow(id, item.text, item.options || {});
-          queue.delete(key);
           sentCount += 1;
+          if (queue.get(key) !== item || pendingByChat.get(id) !== queue) continue;
+          if (item.batch) {
+            item.batch.index += 1;
+            if (item.batch.index < item.batch.texts.length) {
+              item.text = item.batch.texts[item.batch.index];
+              item.attempts = 0;
+              item.nextAttemptAt = now() + item.batch.delayMs;
+              item.expiresAt = item.nextAttemptAt + COMMAND_TTL_MS;
+            } else removeItem(queue, key);
+          } else removeItem(queue, key);
         } catch (err) {
+          if (queue.get(key) !== item || pendingByChat.get(id) !== queue) continue;
           if (isTransientSendError(err)) {
             item.attempts = Math.max(0, Number(item.attempts || 0)) + 1;
             if (item.attempts >= maxAttemptsFor(item.kind)) {
-              queue.delete(key);
+              removeItem(queue, key, 'retry-limit');
               warn(`[YouTube Delivery] Dropped pending ${item.kind} for ${id} after ${item.attempts} transient send attempts: ${err?.message || err}`);
             } else {
               item.nextAttemptAt = current + retryDelayFor(item.attempts);
@@ -197,22 +241,33 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
             // flush. Do not burst through the rest of the queue during an outage.
             break;
           }
-          queue.delete(key);
+          removeItem(queue, key, err?.message || 'send-failed');
           warn(`[YouTube Delivery] Dropped pending ${item.kind} for ${id}: ${err?.message || err}`);
-        }
+        } finally { item.sending = false; }
       }
       if (soonestRetryAt && [...queue.values()].some((item) => deliveryState(id, item.kind) === 'connected')) {
         scheduleFlush(id, Math.max(1000, soonestRetryAt - now()));
       }
     } finally {
       flushing.delete(id);
-      if (!queue.size) pendingByChat.delete(id);
+      if (!queue.size && pendingByChat.get(id) === queue) pendingByChat.delete(id);
+      // Include newly queued batches, even if inserted while another flush was
+      // running. Schedule disconnected batches at their expiry, not a busy loop.
+      const currentQueue = chatQueue(id, false);
+      for (const item of currentQueue?.values() || []) {
+        if (!item.batch) continue;
+        const dueAt = deliveryState(id, item.kind) === 'connected'
+          ? Math.min(item.nextAttemptAt, item.expiresAt) : item.expiresAt;
+        scheduleFlush(id, Math.max(1000, dueAt - now()));
+      }
     }
     return { sentCount, remaining: queue.size };
   }
 
   function clearChat(liveChatId) {
     const id = String(liveChatId || '');
+    const queue = chatQueue(id, false);
+    if (queue) for (const key of [...queue.keys()]) removeItem(queue, key, 'chat-closed');
     pendingByChat.delete(id);
     const retry = retryTimers.get(id);
     if (retry?.handle) clearTimeout(retry.handle);
@@ -220,8 +275,10 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
   }
 
   function clearAll() {
+    for (const queue of pendingByChat.values()) for (const key of [...queue.keys()]) removeItem(queue, key, 'chat-closed');
     pendingByChat.clear();
-    flushing.clear();
+    // An existing flush still owns its lock until its in-flight send settles.
+
     for (const retry of retryTimers.values()) if (retry?.handle) clearTimeout(retry.handle);
     retryTimers.clear();
   }
@@ -229,7 +286,7 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
   function dropKind(kind) {
     const normalized = kind === 'timer' ? 'timer' : 'command';
     for (const [id, queue] of pendingByChat.entries()) {
-      for (const [key, item] of queue.entries()) if (item.kind === normalized) queue.delete(key);
+      for (const [key, item] of queue.entries()) if (item.kind === normalized) removeItem(queue, key, 'delivery-disabled');
       if (!queue.size) pendingByChat.delete(id);
     }
   }
@@ -239,7 +296,7 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     const normalized = kind === 'timer' ? 'timer' : 'command';
     const queue = chatQueue(id, false);
     if (!queue) return;
-    for (const [key, item] of queue.entries()) if (item.kind === normalized) queue.delete(key);
+    for (const [key, item] of queue.entries()) if (item.kind === normalized) removeItem(queue, key, 'delivery-disabled');
     if (!queue.size) {
       pendingByChat.delete(id);
       const retry = retryTimers.get(id);
@@ -265,7 +322,7 @@ function createYouTubeDeliveryQueue({ getWorkerState, sendNow, now = () => Date.
     return { total: commands + timers, commands, timers, chats };
   }
 
-  return { deliver, flush, clearChat, clearAll, dropKind, dropChatKind, getStatus };
+  return { deliver, deliverSequence, flush, clearChat, clearAll, dropKind, dropChatKind, getStatus };
 }
 
 module.exports = {

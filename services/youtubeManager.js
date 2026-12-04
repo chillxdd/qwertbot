@@ -69,7 +69,8 @@ function createYouTubeManager({ channelKey = 'generalqwert', getStreamStatus = n
 
   const commandManager = createYouTubeCommandManager({
     channelKey,
-    sendMessage: (liveChatId, text, options) => sendMessage(liveChatId, text, options)
+    sendMessage: (liveChatId, text, options) => sendMessage(liveChatId, text, options),
+    sendSequence: (liveChatId, messages, options) => deliveryQueue.deliverSequence(liveChatId, messages, options)
   });
 
   const timerManager = createYouTubeTimerManager({

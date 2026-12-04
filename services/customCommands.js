@@ -17,7 +17,8 @@ const DEFAULT_COMMAND_COOLDOWN_SECONDS = 5;
 const DEFAULT_GLOBAL_COOLDOWN_SECONDS = 5;
 const RESERVED_COMMANDS = new Set(['!commands', '!recap', '!startrecap', '!stoprecap', '!optout', '!optin', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip']);
 const USER_LEVELS = ['everyone', 'subscriber', 'twitch_vip', 'moderator', 'owner'];
-const RESPONSE_MODES = ['equal', 'weighted', 'ifelse'];
+const RESPONSE_MODES = ['equal', 'weighted', 'ifelse', 'all'];
+const { normalizeInterResponseDelay, sequenceDelayMs, MAX_SEQUENCE_ACTIONS } = require('../shared/commandSequence');
 const SEND_AS_MODES = ['chat', 'reply', 'announcement', 'custom_command'];
 const MAX_CUSTOM_COMMAND_CHAIN_DEPTH = 10;
 const ANNOUNCEMENT_COLORS = ['primary', 'blue', 'green', 'orange', 'purple'];
@@ -200,6 +201,7 @@ function validateAndNormalizeInput(input = {}) {
     cooldownSeconds: Math.round(cooldownSeconds * 1000) / 1000,
     cooldownResponse,
     responseDelaySeconds: Math.round(responseDelaySeconds * 1000) / 1000,
+    interResponseDelaySeconds: normalizeInterResponseDelay(input.interResponseDelaySeconds),
     enabled: input.enabled !== false
   };
 }
@@ -229,6 +231,7 @@ function commandToClient(command) {
     cooldownSeconds: Number(command.cooldownSeconds ?? 0),
     cooldownResponse: String(command.cooldownResponse || ''),
     responseDelaySeconds: Number(command.responseDelaySeconds ?? 0),
+    interResponseDelaySeconds: sequenceDelayMs(command) / 1000,
     enabled: command.enabled !== false,
     counter: Number(command.counter || 0),
     createdAt: command.createdAt || null,
@@ -442,13 +445,14 @@ function meetsUserLevel(tags = {}, required = 'everyone') {
   return hierarchy[actual] >= hierarchy[requiredLevel];
 }
 
-function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement = null, getRandomChatters = null, getFollowInfo = getTwitchFollowInfo, getGameInfo = getTwitchGameInfo, runNativeCommand = null }) {
+function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement = null, getRandomChatters = null, getFollowInfo = getTwitchFollowInfo, getGameInfo = getTwitchGameInfo, runNativeCommand = null, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const normalizedChannel = String(channelName || '').toLowerCase().trim();
   let cache = [];
   let globalCooldownSeconds = DEFAULT_GLOBAL_COOLDOWN_SECONDS;
   let lastGlobalResponseAt = 0;
   let globalResponseInFlight = false;
   const lastTriggeredAt = new Map();
+  const activeSequences = new Set();
   const { note: noteOwnResponse, consume: consumeOwnResponse } = createOwnResponseTracker();
 
   async function refreshCache() {
@@ -621,7 +625,7 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
     };
   }
 
-  async function handleMessage({ rawMessage, displayName, tags = {}, systemInvocation = false, invocationChain = [] }) {
+  async function handleMessage({ rawMessage, displayName, tags = {}, systemInvocation = false, invocationChain = [], sequenceContext = null }) {
     const match = findMatch(rawMessage);
     if (!match) return { matched: false };
 
@@ -661,8 +665,12 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
       };
     }
 
+    if (activeSequences.has(commandId)) {
+      return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'sequence_in_progress' };
+    }
+
     const now = Date.now();
-    if (!systemInvocation && isGlobalCoolingDown(now)) {
+    if (!systemInvocation && !sequenceContext?.ownsGlobalSlot && isGlobalCoolingDown(now)) {
       return {
         matched: true,
         triggerType: matchedTrigger.triggerType,
@@ -730,7 +738,8 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
         return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'cooldown' };
       }
 
-      if (!acquireGlobalResponseSlot()) {
+      const ownsCooldownSlot = !sequenceContext?.ownsGlobalSlot;
+      if (ownsCooldownSlot && !acquireGlobalResponseSlot()) {
         return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'global_cooldown' };
       }
 
@@ -748,7 +757,8 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
         result = await sendMessage(normalizedChannel, renderedCooldown, sendOptions);
         sent = true;
       } finally {
-        releaseGlobalResponseSlot({ sent });
+        if (sent && sequenceContext) sequenceContext.sent = true;
+        if (ownsCooldownSlot) releaseGlobalResponseSlot({ sent });
       }
       return {
         matched: true,
@@ -772,226 +782,180 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
       return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'no_response' };
     }
 
-    const selection = chooseResponseTemplate(command, currentResponses, match.query);
-    const template = selection.template;
-    if (!template) {
-      return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: selection.mode === 'ifelse' ? 'ifelse_no_match' : 'no_response' };
-    }
-    const randomUserCount = (String(template).match(/\$\(randomuser\)/gi) || []).length;
-    let randomUsers = [];
-
-    if (randomUserCount > 0) {
-      if (typeof getRandomChatters !== 'function') {
-        return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'randomuser_unavailable' };
-      }
-
-      try {
-        randomUsers = await getRandomChatters(randomUserCount);
-      } catch (err) {
-        console.error('[Custom Commands] Could not resolve $(randomuser):', err.message || err);
-        return {
-          matched: true,
-          triggerType: matchedTrigger.triggerType,
-          trigger: matchedTrigger.trigger,
-          responded: false,
-          reason: 'randomuser_error'
-        };
-      }
-
-      if (randomUsers.length < randomUserCount) {
-        console.warn('[Custom Commands] $(randomuser) could not find enough eligible current chatters.');
-        return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'no_random_chatter' };
-      }
+    const ordered = command.responseMode === 'all';
+    const selections = ordered
+      ? currentResponses.map((template, index) => ({ template, index, mode: 'all' }))
+      : [chooseResponseTemplate(command, currentResponses, match.query)];
+    const baseResult = { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger };
+    if (!selections[0]?.template) {
+      return { ...baseResult, responded: false, reason: selections[0]?.mode === 'ifelse' ? 'ifelse_no_match' : 'no_response' };
     }
 
-    let followContext = { followAge: '', followDate: '' };
-    let gameContext = { game: '' };
-    try {
-      followContext = await resolveFollowContext({
-        template,
-        query: match.query,
-        displayName,
-        getFollowInfo
-      });
-      gameContext = await resolveGameContext({
-        template,
-        query: match.query,
-        displayName,
-        getGameInfo
-      });
-    } catch (err) {
-      console.error('[Custom Commands] Could not resolve Twitch variable:', err.message || err);
-      return {
-        matched: true,
-        triggerType: matchedTrigger.triggerType,
-        trigger: matchedTrigger.trigger,
-        responded: false,
-        reason: 'twitch_lookup_error'
-      };
-    }
-
-    const responseDelayMs = Math.max(0, Number(command.responseDelaySeconds || 0) * 1000);
-    if (!systemInvocation && responseDelayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
-
-      // Another invocation of this command may have completed while this one was
-      // waiting. Re-check the per-command cooldown so delayed responses cannot
-      // slip through concurrently when the global cooldown is disabled.
-      const delayedNow = Date.now();
-      const delayedPrevious = lastTriggeredAt.get(commandId) || 0;
-      if (!systemInvocation && cooldownMs > 0 && delayedNow - delayedPrevious < cooldownMs) {
-        return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'cooldown' };
-      }
-    }
-
-    const plannedSendAs = SEND_AS_MODES.includes(command.sendAs) ? command.sendAs : 'chat';
-    const delegatesToCustomCommand = plannedSendAs === 'custom_command';
+    // A whole ordered invocation owns one global response slot. Its internal
+    // delegates inherit ONLY that slot, not elevated permissions, probability,
+    // or command-specific cooldown exemptions. Other chat commands wait/deny
+    // exactly as they do for an ordinary in-flight response.
+    const rootSequence = ordered && !sequenceContext;
+    const context = sequenceContext || (ordered ? { ownsGlobalSlot: false, sent: false, remaining: MAX_SEQUENCE_ACTIONS } : null);
     let globalSlotAcquired = false;
-    if (!systemInvocation && !delegatesToCustomCommand) {
-      if (!acquireGlobalResponseSlot()) {
-        return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'global_cooldown' };
-      }
-      globalSlotAcquired = true;
-    }
-
-    let updated;
-    try {
-      updated = await CustomCommand.findOneAndUpdate(
-        { _id: command._id, channelName: normalizedChannel, enabled: true },
-        { $inc: { counter: 1 } },
-        { new: true }
-      ).lean();
-    } catch (err) {
-      if (globalSlotAcquired) releaseGlobalResponseSlot();
-      throw err;
-    }
-
-    if (!updated) {
-      if (globalSlotAcquired) releaseGlobalResponseSlot();
-      await refreshCache();
-      return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'disabled' };
-    }
-
-    const responses = Array.isArray(updated.responses) ? updated.responses.filter(Boolean) : currentResponses;
-    const rendered = renderResponse(template, {
-      user: displayName,
-      query: match.query,
-      count: updated.counter,
-      randomUsers,
-      ...followContext,
-      ...gameContext
-    });
-
-    if (!rendered) {
-      if (globalSlotAcquired) releaseGlobalResponseSlot();
-      return { matched: true, triggerType: matchedTrigger.triggerType, trigger: matchedTrigger.trigger, responded: false, reason: 'empty_response' };
-    }
-
-    let result;
+    let updated = null;
+    let completed = 0;
+    let lastResult = null;
+    let lastRendered = '';
+    let firstFailure = '';
     let sent = false;
-    const sendAs = SEND_AS_MODES.includes(updated.sendAs) ? updated.sendAs : 'chat';
-    try {
+    let sendAs = SEND_AS_MODES.includes(command.sendAs) ? command.sendAs : 'chat';
+    const fail = (reason) => { if (!firstFailure) firstFailure = reason; };
+
+    if (rootSequence && !systemInvocation) {
+      if (!acquireGlobalResponseSlot()) return { ...baseResult, responded: false, reason: 'global_cooldown' };
+      globalSlotAcquired = true;
+      context.ownsGlobalSlot = true;
+    }
+    if (ordered) activeSequences.add(commandId);
+
+    async function prepareTemplate(template) {
+      const randomUserCount = (String(template).match(/\$\(randomuser\)/gi) || []).length;
+      let randomUsers = [];
+      if (randomUserCount > 0) {
+        if (typeof getRandomChatters !== 'function') return { reason: 'randomuser_unavailable' };
+        try { randomUsers = await getRandomChatters(randomUserCount); }
+        catch (err) {
+          console.error('[Custom Commands] Could not resolve $(randomuser):', err.message || err);
+          return { reason: 'randomuser_error' };
+        }
+        if (randomUsers.length < randomUserCount) return { reason: 'no_random_chatter' };
+      }
+      try {
+        const followContext = await resolveFollowContext({ template, query: match.query, displayName, getFollowInfo });
+        const gameContext = await resolveGameContext({ template, query: match.query, displayName, getGameInfo });
+        return { randomUsers, ...followContext, ...gameContext };
+      } catch (err) {
+        console.error('[Custom Commands] Could not resolve Twitch variable:', err.message || err);
+        return { reason: 'twitch_lookup_error' };
+      }
+    }
+
+    async function dispatchResponse(rendered) {
       if (sendAs === 'custom_command') {
         const nextInvocationChain = [...chain, commandId];
-        result = await handleMessage({
-          rawMessage: rendered,
-          displayName,
-          tags,
-          systemInvocation,
-          invocationChain: nextInvocationChain
-        });
-
-        // Built-in commands are intentionally reserved from the custom-command
-        // trigger table, so an unmatched delegated response gets one chance to
-        // flow through the native command dispatcher. The original viewer tags
-        // are preserved so moderator/broadcaster restrictions cannot be bypassed
-        // by putting a privileged built-in command behind a public alias.
-        if (!result?.matched && typeof runNativeCommand === 'function') {
-          result = await runNativeCommand({
-            rawMessage: rendered,
-            displayName,
-            tags,
-            systemInvocation,
-            invocationChain: nextInvocationChain
-          });
+        // Native commands take priority over inline custom triggers, just as
+        // they do when a viewer types a command directly into Twitch chat.
+        let result;
+        const nativeTrigger = getCommandQuery(rendered).token;
+        if (RESERVED_COMMANDS.has(nativeTrigger) && typeof runNativeCommand === 'function') {
+          result = await runNativeCommand({ rawMessage: rendered, displayName, tags, systemInvocation, invocationChain: nextInvocationChain });
         }
-
-        const delegatedSucceeded = Boolean(result?.matched && (result?.responded || result?.executed));
-        if (!delegatedSucceeded) {
-          await CustomCommand.updateOne(
-            { _id: command._id, channelName: normalizedChannel, counter: { $gt: 0 } },
-            { $inc: { counter: -1 } }
-          ).catch(() => {});
-          return {
-            matched: true,
-            triggerType: matchedTrigger.triggerType,
-            trigger: matchedTrigger.trigger,
-            responded: false,
-            reason: result?.matched ? (result.reason || 'delegated_command_no_response') : 'delegated_command_no_match',
-            delegatedCommand: rendered
-          };
+        if (!result?.matched) {
+          result = await handleMessage({ rawMessage: rendered, displayName, tags, systemInvocation, invocationChain: nextInvocationChain, sequenceContext: context });
         }
-        sent = true;
-      } else {
-        noteOwnResponse(rendered);
-        if (sendAs === 'announcement') {
-          if (typeof sendAnnouncement !== 'function') throw new Error('Twitch announcements are not available.');
-          result = await sendAnnouncement(rendered, { color: updated.announcementColor || 'primary' });
-        } else if (sendAs === 'reply') {
-          const replyParentMessageId = String(tags?.id || tags?.['message-id'] || '').trim();
-          // EventSub/system invocations have no originating chat message, so a
-          // reply-mode command gracefully falls back to a normal chat message.
-          result = await sendMessage(
-            normalizedChannel,
-            rendered,
-            replyParentMessageId ? { replyParentMessageId } : {}
-          );
-        } else {
-          result = await sendMessage(normalizedChannel, rendered);
+        if (!result?.matched && typeof runNativeCommand === 'function' && !RESERVED_COMMANDS.has(nativeTrigger)) {
+          result = await runNativeCommand({ rawMessage: rendered, displayName, tags, systemInvocation, invocationChain: nextInvocationChain });
         }
-        sent = true;
+        if (!result?.matched || !(result.responded || result.executed)) {
+          return { reason: result?.matched ? (result.reason || 'delegated_command_no_response') : 'delegated_command_no_match' };
+        }
+        return { result };
       }
-    } catch (err) {
-      await CustomCommand.updateOne(
-        { _id: command._id, channelName: normalizedChannel, counter: { $gt: 0 } },
-        { $inc: { counter: -1 } }
-      ).catch(() => {});
-      throw err;
-    } finally {
-      if (globalSlotAcquired) releaseGlobalResponseSlot({ sent });
+      noteOwnResponse(rendered);
+      let result;
+      if (sendAs === 'announcement') {
+        if (typeof sendAnnouncement !== 'function') throw new Error('Twitch announcements are not available.');
+        result = await sendAnnouncement(rendered, { color: updated.announcementColor || 'primary' });
+      } else if (sendAs === 'reply') {
+        const replyParentMessageId = String(tags?.id || tags?.['message-id'] || '').trim();
+        result = await sendMessage(normalizedChannel, rendered, replyParentMessageId ? { replyParentMessageId } : {});
+      } else {
+        result = await sendMessage(normalizedChannel, rendered);
+      }
+      return { result };
     }
-    if (!systemInvocation) lastTriggeredAt.set(commandId, Date.now());
 
     try {
+      // Resolve the first response before the initial delay, as in the legacy
+      // single-response modes. Resolve subsequent responses separately.
+      const firstPrepared = await prepareTemplate(selections[0].template);
+      if (!ordered && firstPrepared.reason) return { ...baseResult, responded: false, reason: firstPrepared.reason };
+      const responseDelayMs = Math.max(0, Number(command.responseDelaySeconds || 0) * 1000);
+      if (!systemInvocation && responseDelayMs > 0) {
+        await sleep(responseDelayMs);
+        if (cooldownMs > 0 && Date.now() - (lastTriggeredAt.get(commandId) || 0) < cooldownMs) {
+          return { ...baseResult, responded: false, reason: 'cooldown' };
+        }
+      }
+      if (!systemInvocation && !context?.ownsGlobalSlot && sendAs !== 'custom_command') {
+        if (!acquireGlobalResponseSlot()) return { ...baseResult, responded: false, reason: 'global_cooldown' };
+        globalSlotAcquired = true;
+      }
+      updated = await CustomCommand.findOneAndUpdate(
+        { _id: command._id, channelName: normalizedChannel, enabled: true },
+        { $inc: { counter: 1 } }, { new: true }
+      ).lean();
+      if (!updated) {
+        await refreshCache();
+        return { ...baseResult, responded: false, reason: 'disabled' };
+      }
+      sendAs = SEND_AS_MODES.includes(updated.sendAs) ? updated.sendAs : 'chat';
+      for (let index = 0; index < selections.length; index += 1) {
+        if (context && context.remaining <= 0) { fail('sequence_action_limit'); break; }
+        if (index > 0) await sleep(sequenceDelayMs(command));
+        if (context) context.remaining -= 1;
+        const selection = selections[index];
+        const prepared = index === 0 ? firstPrepared : await prepareTemplate(selection.template);
+        if (prepared.reason) { fail(prepared.reason); continue; }
+        const rendered = renderResponse(selection.template, {
+          user: displayName, query: match.query, count: updated.counter, ...prepared
+        });
+        if (!rendered) { fail('empty_response'); continue; }
+        lastRendered = rendered;
+        const dispatch = await dispatchResponse(rendered);
+        if (dispatch.reason) {
+          fail(dispatch.reason);
+          continue;
+        }
+        lastResult = dispatch.result;
+        completed += 1;
+        sent = true;
+        if (context) context.sent = true;
+      }
+    } catch (err) {
+      // A partially delivered sequence cannot be unsent. Keep its invocation
+      // counter/cooldown, stop further sends and expose the partial failure.
+      if (!completed) throw err;
+      fail('sequence_send_failed');
+      console.error('[Custom Commands] Ordered sequence stopped:', err?.message || err);
+    } finally {
+      if (updated && !completed) {
+        await CustomCommand.updateOne(
+          { _id: command._id, channelName: normalizedChannel, counter: { $gt: 0 } },
+          { $inc: { counter: -1 } }
+        ).catch(() => {});
+      }
+      if (completed && !systemInvocation) lastTriggeredAt.set(commandId, Date.now());
+      if (ordered) activeSequences.delete(commandId);
+      if (globalSlotAcquired) releaseGlobalResponseSlot({ sent: sent || Boolean(rootSequence && context?.sent) });
+    }
+
+    if (!completed) {
+      return { ...baseResult, responded: false, reason: firstFailure || 'no_response', delegatedCommand: sendAs === 'custom_command' ? lastRendered || undefined : undefined };
+    }
+    const lastIndex = ordered ? -1 : selections[0].index;
+    try {
       await CustomCommand.updateOne(
-        { _id: command._id, channelName: normalizedChannel },
-        { $set: { lastResponseIndex: selection.index } }
+        { _id: command._id, channelName: normalizedChannel }, { $set: { lastResponseIndex: lastIndex } }
       );
-    } catch (lastResponseErr) {
-      console.warn('[Custom Commands] Response sent, but last-response variety state could not be persisted:', lastResponseErr?.message || lastResponseErr);
+    } catch (err) {
+      console.warn('[Custom Commands] Response sent, but last-response variety state could not be persisted:', err?.message || err);
     }
-
     const cached = cache.find((item) => String(item._id) === commandId);
-    if (cached) {
-      cached.counter = updated.counter;
-      cached.lastResponseIndex = selection.index;
-    }
-
-    if (sendAs === 'custom_command') {
-      console.log(`[Custom Commands] Triggered ${matchedTrigger.triggerType} ${matchedTrigger.trigger} -> custom command ${rendered} -> response ${selection.index + 1}/${responses.length} (${selection.mode}).`);
-    } else {
-      console.log(`[Custom Commands] Triggered ${matchedTrigger.triggerType} ${matchedTrigger.trigger} -> response ${selection.index + 1}/${responses.length} (${selection.mode}).`);
-    }
-
+    if (cached) { cached.counter = updated.counter; cached.lastResponseIndex = lastIndex; }
+    console.log(`[Custom Commands] Triggered ${matchedTrigger.triggerType} ${matchedTrigger.trigger} -> ${ordered ? `${completed}/${selections.length} ordered responses` : `response ${lastIndex + 1}/${currentResponses.length} (${selections[0].mode})`}${firstFailure ? ` (partial: ${firstFailure})` : ''}.`);
     return {
-      matched: true,
-      triggerType: matchedTrigger.triggerType,
-      trigger: matchedTrigger.trigger,
-      responded: true,
-      counter: updated.counter,
-      message: sendAs === 'custom_command' ? (result?.message || '') : rendered,
-      delegatedCommand: sendAs === 'custom_command' ? rendered : undefined,
-      sendMethod: result?.sendMethod || result?.method || (sendAs === 'custom_command' ? 'custom_command' : 'unknown')
+      ...baseResult, responded: true, counter: updated.counter,
+      message: sendAs === 'custom_command' ? (lastResult?.message || '') : lastRendered,
+      delegatedCommand: sendAs === 'custom_command' ? lastRendered : undefined,
+      sendMethod: lastResult?.sendMethod || lastResult?.method || (sendAs === 'custom_command' ? 'custom_command' : 'unknown'),
+      ...(ordered ? { responsesCompleted: completed, responsesTotal: selections.length, partial: completed < selections.length, ...(firstFailure ? { reason: firstFailure } : {}) } : {})
     };
   }
 
@@ -1038,6 +1002,8 @@ module.exports = {
   getViewerUserLevel,
   meetsUserLevel,
   chooseResponseTemplate,
+  validateAndNormalizeInput,
+  commandToClient,
   normalizeIfElseWord,
   templateNeedsFollowInfo,
   resolveFollowContext,

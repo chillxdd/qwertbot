@@ -1,3 +1,4 @@
+import { responseOrderMarkup, bindResponseOrder, updateResponseOrder } from './commandResponseOrder.js';
 import { initTimersSection } from './timers.js';
 export function initYoutubeSection({ $, esc, postJson, advancedFilters = null }) {
   let adminState = null;
@@ -90,7 +91,7 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
   }
 
   function responseModeLabel(mode) {
-    return mode === 'weighted' ? 'Specified Weight' : 'Equal Odds';
+    return mode === 'all' ? 'All Responses (In Order)' : mode === 'weighted' ? 'Specified Weight' : 'Equal Odds';
   }
 
   function renderAdminState(state) {
@@ -390,6 +391,7 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
     const wrapper = document.createElement('div');
     wrapper.className = 'custom-response-row';
     wrapper.innerHTML = `
+      ${kind === 'command' ? responseOrderMarkup() : ''}
       <div class="custom-response-rule-row">
         <label class="custom-response-weight-wrap">Weight
           <input class="custom-response-weight" type="number" min="0" step="0.01" value="${escAttr(weight ?? 1)}">
@@ -400,6 +402,7 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
         <span class="detail custom-response-count">0/${MAX_RESPONSE_LENGTH}</span>
         <button class="secondary custom-response-remove" type="button">Remove</button>
       </div>`;
+    if (kind === 'command') bindResponseOrder(wrapper, () => updateYoutubeResponseUi(kind));
     const input = wrapper.querySelector('.custom-response-input');
     const count = wrapper.querySelector('.custom-response-count');
     input.value = value || '';
@@ -436,7 +439,11 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
     const avoidWrap = $(isTimer ? 'youtubeTimerAvoidRepeatWrap' : 'youtubeCommandAvoidRepeatWrap');
     if (avoidWrap) avoidWrap.hidden = !(mode === 'equal' && nonblank >= 2);
     const help = $(isTimer ? 'youtubeTimerResponseModeHelp' : 'youtubeCommandResponseModeHelp');
-    if (help) help.textContent = mode === 'weighted' ? 'Chosen proportionally by weight.' : '';
+    if (help) help.textContent = mode === 'weighted' ? 'Chosen proportionally by weight.' : mode === 'all' ? 'Sends every response from top to bottom. Drag responses or use the arrows to reorder.' : '';
+    if (!isTimer) {
+      $('youtubeCommandInterResponseDelayWrap').hidden = mode !== 'all';
+      updateResponseOrder(container, mode === 'all');
+    }
     const addButton = $(isTimer ? 'addYoutubeTimerResponseBtn' : 'addYoutubeCommandResponseBtn');
     if (addButton && container) addButton.disabled = container.children.length >= MAX_RESPONSES;
   }
@@ -470,7 +477,8 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
     $('youtubeCommandCooldown').value = Number(command?.cooldownSeconds ?? 5);
     $('youtubeCommandProbability').value = Number(command?.probability ?? 100);
     $('youtubeCommandDelay').value = Number(command?.responseDelaySeconds ?? 0);
-    $('youtubeCommandResponseMode').value = command?.responseMode === 'weighted' ? 'weighted' : 'equal';
+    $('youtubeCommandResponseMode').value = ['equal', 'weighted', 'all'].includes(command?.responseMode) ? command.responseMode : 'equal';
+    $('youtubeCommandInterResponseDelay').value = command?.interResponseDelaySeconds ?? 1;
     $('youtubeCommandAvoidRepeat').checked = Boolean(command?.avoidImmediateRepeat);
     $('youtubeCommandEnabled').checked = command ? command.enabled !== false : true;
     $('youtubeCommandResponses').innerHTML = '';
@@ -509,7 +517,8 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
       cooldownSeconds: Number($('youtubeCommandCooldown').value || 0),
       probability: Number($('youtubeCommandProbability').value || 100),
       responseDelaySeconds: Number($('youtubeCommandDelay').value || 0),
-      avoidImmediateRepeat: $('youtubeCommandAvoidRepeat').checked,
+      interResponseDelaySeconds: commandResponseMode() === 'all' ? Number($('youtubeCommandInterResponseDelay').value) : 1,
+      avoidImmediateRepeat: commandResponseMode() === 'equal' && $('youtubeCommandAvoidRepeat').checked,
       enabled: $('youtubeCommandEnabled').checked
     };
     const d = await postJson('/youtube/custom-commands/save', body);
@@ -533,6 +542,7 @@ export function initYoutubeSection({ $, esc, postJson, advancedFilters = null })
       cooldownSeconds: Number(command.cooldownSeconds || 0),
       probability: Number(command.probability ?? 100),
       responseDelaySeconds: Number(command.responseDelaySeconds || 0),
+      interResponseDelaySeconds: Number(command.interResponseDelaySeconds ?? 1),
       avoidImmediateRepeat: Boolean(command.avoidImmediateRepeat),
       enabled: command.enabled === false
     });

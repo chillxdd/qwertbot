@@ -294,8 +294,14 @@
               <option value="equal">Equal Odds</option>
               <option value="weighted">Specified Weight</option>
               <option value="ifelse">If / Else (first word after trigger)</option>
+              <option value="all">All Responses (In Order)</option>
             </select>
             <div id="customResponseModeHelp" class="detail"></div>
+            <div id="customInterResponseDelayWrap" class="command-sequence-delay" hidden>
+              <label class="prompt-label" for="customInterResponseDelay">Delay between responses (seconds)</label>
+              <input id="customInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
+              <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
+            </div>
             <label id="customAvoidImmediateRepeatWrap" class="inline-check" hidden><input id="customAvoidImmediateRepeat" type="checkbox"> Skip the last response used</label>
             <div id="customAvoidImmediateRepeatHelp" class="detail" hidden></div>
           </div>
@@ -1286,8 +1292,13 @@
           <div class="custom-response-heading"><strong>Responses</strong></div>
           <div class="custom-response-mode-wrap">
             <label class="prompt-label" for="youtubeCommandResponseMode">Mode</label>
-            <select id="youtubeCommandResponseMode"><option value="equal">Equal Odds</option><option value="weighted">Specified Weight</option></select>
+            <select id="youtubeCommandResponseMode"><option value="equal">Equal Odds</option><option value="weighted">Specified Weight</option><option value="all">All Responses (In Order)</option></select>
             <div id="youtubeCommandResponseModeHelp" class="detail"></div>
+            <div id="youtubeCommandInterResponseDelayWrap" class="command-sequence-delay" hidden>
+              <label class="prompt-label" for="youtubeCommandInterResponseDelay">Delay between responses (seconds)</label>
+              <input id="youtubeCommandInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
+              <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
+            </div>
             <label id="youtubeCommandAvoidRepeatWrap" class="inline-check" hidden><input id="youtubeCommandAvoidRepeat" type="checkbox"> Skip the last response used</label>
           </div>
           <div id="youtubeCommandResponses"></div>

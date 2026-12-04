@@ -85,7 +85,7 @@ const customCommandSchema = new mongoose.Schema({
   },
   responseMode: {
     type: String,
-    enum: ['equal', 'weighted', 'ifelse'],
+    enum: ['equal', 'weighted', 'ifelse', 'all'],
     default: 'equal'
   },
   responseWeights: {
@@ -142,6 +142,7 @@ const customCommandSchema = new mongoose.Schema({
     max: 30,
     default: 0
   },
+  interResponseDelaySeconds: { type: Number, min: 1, max: 30, default: 1 },
   enabled: {
     type: Boolean,
     default: true

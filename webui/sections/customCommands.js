@@ -1,3 +1,4 @@
+import { responseOrderMarkup, bindResponseOrder, updateResponseOrder } from './commandResponseOrder.js';
 export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
   const maxCommandNameLength = Number(config.maxCommandNameLength || 80);
   const maxPublicDescriptionLength = Number(config.maxPublicDescriptionLength || 300);
@@ -87,9 +88,12 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
       help.textContent = 'Chosen proportionally by weight.';
     } else if (mode === 'ifelse') {
       help.textContent = 'Matches the first word after the trigger; blank condition = Else.';
+    } else if (mode === 'all') {
+      help.textContent = 'Sends or runs every response from top to bottom on each invocation. Drag responses or use the arrows to reorder.';
     } else {
       help.textContent = '';
     }
+    $('customInterResponseDelayWrap').hidden = mode !== 'all';
     responsesEl.querySelectorAll('.custom-response-row').forEach((row) => {
       row.querySelector('.custom-response-weight-wrap').hidden = mode !== 'weighted';
       row.querySelector('.custom-response-condition-wrap').hidden = mode !== 'ifelse';
@@ -162,6 +166,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
     const wrapper = document.createElement('div');
     wrapper.className = 'custom-response-row';
     wrapper.innerHTML = `
+      ${responseOrderMarkup()}
       <div class="custom-response-rule-row">
         <label class="custom-response-weight-wrap">Weight
           <input class="custom-response-weight" type="number" min="0" step="0.01" value="${escAttr(weight ?? 1)}">
@@ -177,6 +182,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
         <button class="secondary custom-response-remove" type="button">Remove</button>
       </div>`;
 
+    bindResponseOrder(wrapper, updateResponseModeUi);
     const textarea = wrapper.querySelector('.custom-response-input');
     const count = wrapper.querySelector('.custom-response-count');
     const remove = wrapper.querySelector('.custom-response-remove');
@@ -209,6 +215,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
         ? ' · If / Else'
         : '';
     $('customResponseHelp').textContent = `${responsesEl.children.length}/${maxResponses} responses${detail}`;
+    updateResponseOrder(responsesEl, mode === 'all');
     updateAvoidImmediateRepeatUi();
   }
 
@@ -240,6 +247,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
   function responseModeLabel(mode) {
     if (mode === 'weighted') return 'Weighted';
     if (mode === 'ifelse') return 'If / Else';
+    if (mode === 'all') return 'All Responses (In Order)';
     return 'Equal Odds';
   }
 
@@ -262,6 +270,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
     $('customProbability').value = command?.probability ?? 100;
     $('customCooldown').value = command?.cooldownSeconds ?? defaultCommandCooldownSeconds;
     $('customResponseDelay').value = command?.responseDelaySeconds ?? 0;
+    $('customInterResponseDelay').value = command?.interResponseDelaySeconds ?? 1;
     $('customCooldownResponse').value = command?.cooldownResponse || '';
     $('customUseCooldownResponse').checked = Boolean(command?.cooldownResponse);
     $('customCooldownResponseWrap').hidden = !$('customUseCooldownResponse').checked;
@@ -543,6 +552,7 @@ export function initCustomCommandsSection({ $, esc, postJson, config = {} }) {
       probability: Number($('customProbability').value),
       cooldownSeconds: Number($('customCooldown').value),
       responseDelaySeconds: Number($('customResponseDelay').value),
+      interResponseDelaySeconds: responseMode() === 'all' ? Number($('customInterResponseDelay').value) : 1,
       cooldownResponse: $('customUseCooldownResponse').checked ? $('customCooldownResponse').value.trim() : '',
       enabled: $('customEnabled').checked,
       responseMode: responseMode(),

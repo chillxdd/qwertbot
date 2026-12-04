@@ -889,3 +889,13 @@ button.success{background:#16834a}
 .custom-command-header-actions{display:flex;align-items:center;gap:8px}
 .custom-command-header-actions button{margin:0}
 @media(max-width:700px){.custom-command-header-actions{width:100%;justify-content:flex-start;flex-wrap:wrap}}
+
+/* Ordered custom command responses */
+.command-response-order{display:flex;align-items:center;gap:8px;margin:0 0 8px;color:#adadb8;font-size:12px}
+.command-response-order[hidden],.command-sequence-delay[hidden]{display:none!important}
+.command-response-drag{cursor:grab;user-select:none;font-size:20px;line-height:1;padding:4px;color:#adadb8}
+.command-response-dragging{opacity:.55}
+.command-response-drop-target{outline:1px dashed #bf94ff}
+.command-response-move{display:flex;gap:5px;margin-left:auto}
+.command-response-move button{margin:0;padding:5px 10px;min-width:30px}
+.command-sequence-delay{margin-top:8px;max-width:340px}

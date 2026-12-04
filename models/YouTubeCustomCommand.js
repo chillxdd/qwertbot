@@ -22,7 +22,7 @@ const youtubeCustomCommandSchema = new mongoose.Schema({
     type: [String], required: true,
     validate: { validator: (values) => Array.isArray(values) && values.length >= 1 && values.length <= 25 && values.every((v) => typeof v === 'string' && v.trim().length && v.length <= 200), message: 'A command needs 1-25 non-empty responses up to 200 characters each.' }
   },
-  responseMode: { type: String, enum: ['equal', 'weighted'], default: 'equal' },
+  responseMode: { type: String, enum: ['equal', 'weighted', 'all'], default: 'equal' },
   responseWeights: { type: [Number], default: [] },
   responseConditions: { type: [String], default: [] },
   avoidImmediateRepeat: { type: Boolean, default: false },
@@ -32,6 +32,7 @@ const youtubeCustomCommandSchema = new mongoose.Schema({
   cooldownSeconds: { type: Number, min: 0, max: 86400, default: 5 },
   cooldownResponse: { type: String, default: '', maxlength: 200 },
   responseDelaySeconds: { type: Number, min: 0, max: 30, default: 0 },
+  interResponseDelaySeconds: { type: Number, min: 1, max: 30, default: 1 },
   enabled: { type: Boolean, default: true },
   counter: { type: Number, min: 0, default: 0 }
 }, { timestamps: true });
