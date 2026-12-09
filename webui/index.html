@@ -1116,7 +1116,7 @@
 
     <div id="vipPanel" class="section-panel">
       <div class="vip-page-heading">
-        <div><h3>VIP Manager</h3><div class="detail">Create VIP rewards, manage expiry dates, and follow redemption results.</div></div>
+        <div><h3>VIP Manager</h3><div class="detail">Create Temporary VIP or Permanent VIP rewards, manage viewers, and resolve redemption requests.</div></div>
         <button id="vipRefreshBtn" class="secondary" type="button">Refresh</button>
       </div>
       <div class="vip-connection-card">
@@ -1125,22 +1125,22 @@
       </div>
       <div id="vipStateErrors" class="vip-notice detail warn" role="status" hidden></div>
       <div class="vip-summary" aria-label="VIP overview">
-        <div class="box"><div class="label">Managed temporary VIPs</div><div id="vipManagedCount" class="value">—</div></div>
-        <div class="box"><div class="label">Protected VIPs</div><div id="vipProtectedCount" class="value">—</div></div>
+        <div class="box"><div class="label">Temporary VIPs</div><div id="vipManagedCount" class="value">—</div></div>
+        <div class="box"><div class="label">Permanent VIPs</div><div id="vipPermanentCount" class="value">—</div></div>
         <div class="box"><div class="label">Redemptions needing attention</div><div id="vipAttentionCount" class="value">—</div></div>
       </div>
       <div id="vipMessage" class="detail vip-message" role="status" aria-live="polite"></div>
       <div class="subsection-nav vip-view-nav" role="tablist" aria-label="VIP manager views">
         <button id="vipMembersTab" class="secondary active" type="button" role="tab" aria-controls="vipMembersView" aria-selected="true">VIPs</button>
         <button id="vipRewardsTab" class="secondary" type="button" role="tab" aria-controls="vipRewardsView" aria-selected="false">Channel Point Rewards</button>
-        <button id="vipRedemptionsTab" class="secondary" type="button" role="tab" aria-controls="vipRedemptionsView" aria-selected="false">Redemption History</button>
+        <button id="vipRedemptionsTab" class="secondary" type="button" role="tab" aria-controls="vipRedemptionsView" aria-selected="false">Redemptions &amp; Recovery</button>
       </div>
 
       <section id="vipMembersView" class="vip-subview" role="tabpanel" aria-labelledby="vipMembersTab">
-        <div class="vip-section-heading"><div><h4>Current VIPs</h4><div class="detail">Existing and permanent VIPs are protected. QwertBot automatically removes only the temporary VIPs it manages.</div></div><button id="vipGrantBtn" type="button" disabled>Grant Temporary VIP</button></div>
+        <div class="vip-section-heading"><div><h4>Current VIPs</h4><div class="detail">Temporary VIPs expire automatically. Permanent VIPs have no automatic expiry and can still be removed manually.</div></div><button id="vipGrantBtn" type="button" disabled>Grant VIP</button></div>
         <div class="vip-filter-row">
           <label class="vip-search"><span class="sr-only">Search VIPs</span><input id="vipSearch" type="search" placeholder="Search viewers..." autocomplete="off"></label>
-          <label><span class="sr-only">Filter VIPs</span><select id="vipMemberFilter"><option value="all">All VIPs</option><option value="temporary">Temporary VIPs</option><option value="protected">Protected VIPs</option></select></label>
+          <label><span class="sr-only">Filter VIPs</span><select id="vipMemberFilter"><option value="all">All VIPs</option><option value="temporary">Temporary VIPs</option><option value="permanent">Permanent VIPs</option></select></label>
         </div>
         <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col">Actions</th></tr></thead><tbody id="vipMembersBody"><tr><td colspan="4" class="vip-empty">Open VIP Manager to load the channel’s VIPs.</td></tr></tbody></table></div>
         <p class="detail">QwertBot checks for expired VIPs about every 30 seconds, including while the stream is offline. Twitch delays can postpone removal. If QwertBot is stopped, overdue expiries are processed when it starts again.</p>
@@ -1150,13 +1150,14 @@
         <div class="vip-section-heading"><div><h4>VIP Rewards</h4><div class="detail">Create the reward through QwertBot so it can fulfill requests and refund channel points.</div></div><button id="vipCreateRewardBtn" type="button" disabled>Create VIP Reward</button></div>
         <div class="vip-notice detail">New requests stay in Twitch’s reward queue until the VIP result is confirmed. A successful assignment fulfills the request. A failed assignment is rejected and refunded; unresolved results stay visible for review.</div>
         <div id="vipRewardList" class="vip-reward-list"><div class="vip-empty">Loading rewards...</div></div>
-        <p class="detail">Supported durations: minutes, hours, days, and weeks, from 1 minute to 365 days per redemption. A repeat redemption adds its duration to the viewer’s remaining VIP time. Duration edits apply to future redemptions.</p>
+        <p class="detail">Temporary VIP supports minutes, hours, days, and weeks, from 1 minute to 365 days per redemption. Repeat redemptions extend the remaining time. Permanent VIP has no automatic expiry. Reward edits apply to future redemptions.</p>
       </section>
 
       <section id="vipRedemptionsView" class="vip-subview" role="tabpanel" aria-labelledby="vipRedemptionsTab" hidden>
-        <div class="vip-section-heading"><div><h4>Redemption History</h4><div class="detail">Recent VIP requests, fulfillment, refunds, and requests that need attention.</div></div><label><span class="sr-only">Filter redemptions</span><select id="vipRedemptionFilter"><option value="all">All recent requests</option><option value="attention">Needs attention</option></select></label></div>
+        <div class="vip-section-heading"><div><h4>Redemption History &amp; Recovery</h4><div class="detail">Recent VIP requests, fulfillment, refunds, and requests that need attention.</div></div><label><span class="sr-only">Filter redemptions</span><select id="vipRedemptionFilter"><option value="all">All recent requests</option><option value="attention">Recovery queue · Needs attention</option></select></label></div>
+        <div class="vip-notice detail"><strong>Verify Status</strong> checks the viewer’s current VIP badge and the Twitch request without assigning VIP, removing VIP, fulfilling, or refunding anything. Review the evidence before choosing an action. Confirm &amp; Fulfill requires you to confirm that the current VIP belongs to that request.</div>
         <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer / Requested</th><th scope="col">Reward</th><th scope="col">Result</th><th scope="col">Actions</th></tr></thead><tbody id="vipRedemptionsBody"><tr><td colspan="4" class="vip-empty">No redemption history loaded.</td></tr></tbody></table></div>
-        <p class="detail">“Refund pending” means Twitch has not confirmed the cancellation yet. QwertBot keeps the request for retry. Requests marked “Needs review” require a confirmed VIP result before they can be resolved.</p>
+        <p class="detail">“Refund pending” means Twitch has not confirmed the cancellation yet. “Unknown” means the live status could not be verified. QwertBot rechecks Twitch before confirming a reviewed request; verification does not prove who originally granted the VIP badge.</p>
       </section>
       <div class="vip-footer"><div id="vipTimeZone" class="detail"></div><div id="vipUpdatedAt" class="detail"></div></div>
 
@@ -1166,13 +1167,14 @@
           <div class="vip-form-grid">
             <label class="vip-field-wide" for="vipRewardTitle">Reward title<input id="vipRewardTitle" type="text" maxlength="45" required placeholder="7 Day VIP"></label>
             <label for="vipRewardCost">Channel point cost<input id="vipRewardCost" type="number" min="1" max="1000000000" step="1" required placeholder="Choose a point cost"></label>
-            <div class="vip-duration-fields"><label for="vipRewardDurationAmount">VIP duration<input id="vipRewardDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipRewardDurationUnit">Unit<select id="vipRewardDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
+            <label for="vipRewardType">VIP type<select id="vipRewardType"><option value="temporary">Temporary VIP</option><option value="permanent">Permanent VIP</option></select></label>
+            <div id="vipRewardDurationFields" class="vip-duration-fields vip-field-wide"><label for="vipRewardDurationAmount">VIP duration<input id="vipRewardDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipRewardDurationUnit">Unit<select id="vipRewardDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
             <label class="vip-field-wide" for="vipRewardPrompt">Description<textarea id="vipRewardPrompt" maxlength="200" rows="3" placeholder="Shown in the Twitch reward menu"></textarea></label>
           </div>
-          <p class="detail">1 minute to 365 days. Time starts when VIP is assigned. Repeat redemptions extend the remaining time.</p>
+          <p id="vipRewardDurationHelp" class="detail">1 minute to 365 days. Time starts when VIP is assigned. Repeat redemptions extend the remaining time.</p>
           <details class="vip-reward-limits"><summary>Cooldown and redemption limits</summary><div class="vip-form-grid"><label for="vipRewardCooldown">Global cooldown (seconds)<input id="vipRewardCooldown" type="number" min="0" max="604800" step="1" value="0"></label><label for="vipRewardMaxPerStream">Maximum per stream<input id="vipRewardMaxPerStream" type="number" min="0" step="1" value="0"></label><label for="vipRewardMaxPerUser">Maximum per viewer per stream<input id="vipRewardMaxPerUser" type="number" min="0" step="1" value="0"></label></div><div class="detail">Use 0 for no limit. A cooldown of at least 60 seconds is shown in Twitch’s reward menu.</div></details>
           <div class="vip-checkbox-row"><label class="inline-check"><input id="vipRewardEnabled" type="checkbox" checked> Enabled in Twitch’s reward menu</label><label class="inline-check"><input id="vipRewardPaused" type="checkbox"> Pause new redemptions</label></div>
-          <div class="vip-notice detail">QwertBot keeps the request queue enabled so failed VIP assignments can be refunded. Existing and permanent VIPs are protected; their redemption is refunded instead of starting an expiry timer.</div>
+          <div class="vip-notice detail">QwertBot keeps the request queue enabled so failed VIP assignments can be refunded. A viewer who already has Permanent VIP is refunded; their badge keeps its no-expiry status.</div>
           <div id="vipRewardDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
           <div class="vip-dialog-actions"><button id="vipSaveRewardBtn" type="submit">Create on Twitch</button><button id="vipCancelRewardBtn" class="secondary" type="button">Cancel</button></div>
         </form>
@@ -1180,13 +1182,28 @@
 
       <dialog id="vipDurationDialog" class="entity-editor-dialog vip-duration-dialog" aria-labelledby="vipDurationDialogTitle">
         <form id="vipDurationForm">
-          <div class="custom-dialog-header"><h3 id="vipDurationDialogTitle">Grant Temporary VIP</h3><button id="vipCloseDurationBtn" class="secondary" type="button" aria-label="Close VIP duration editor">Close</button></div>
+          <div class="custom-dialog-header"><h3 id="vipDurationDialogTitle">Grant VIP</h3><button id="vipCloseDurationBtn" class="secondary" type="button" aria-label="Close VIP grant editor">Close</button></div>
           <p id="vipDurationDescription" class="detail"></p>
           <label id="vipGrantUsernameField" for="vipGrantUsername">Twitch username<input id="vipGrantUsername" type="text" maxlength="26" pattern="@?[A-Za-z0-9_]{1,25}" autocomplete="off" placeholder="username" required></label>
-          <div class="vip-duration-fields"><label for="vipGrantDurationAmount">Duration<input id="vipGrantDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipGrantDurationUnit">Unit<select id="vipGrantDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
-          <p class="detail">Choose from 1 minute to 365 days. A day is exactly 24 hours.</p>
+          <label id="vipGrantTypeField" class="vip-grant-type" for="vipGrantType">VIP type<select id="vipGrantType"><option value="temporary">Temporary VIP</option><option value="permanent">Permanent VIP</option></select></label>
+          <div id="vipGrantDurationFields" class="vip-duration-fields"><label for="vipGrantDurationAmount">Duration<input id="vipGrantDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipGrantDurationUnit">Unit<select id="vipGrantDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
+          <p id="vipGrantDurationHelp" class="detail">Choose from 1 minute to 365 days. A day is exactly 24 hours.</p>
           <div id="vipDurationDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
           <div class="vip-dialog-actions"><button id="vipSaveDurationBtn" type="submit">Grant VIP</button><button id="vipCancelDurationBtn" class="secondary" type="button">Cancel</button></div>
+        </form>
+      </dialog>
+
+      <dialog id="vipConfirmDialog" class="entity-editor-dialog vip-editor-dialog" aria-labelledby="vipConfirmDialogTitle">
+        <form id="vipConfirmForm">
+          <div class="custom-dialog-header"><h3 id="vipConfirmDialogTitle">Confirm &amp; Fulfill</h3><button id="vipCloseConfirmBtn" class="secondary" type="button" aria-label="Close VIP confirmation">Close</button></div>
+          <p id="vipConfirmRequest" class="vip-confirm-request"></p>
+          <div id="vipConfirmEvidence"></div>
+          <p id="vipConfirmEffect" class="detail"></p>
+          <p id="vipConfirmPointEffect" class="detail"></p>
+          <div class="vip-notice detail">A current VIP badge does not tell QwertBot who granted it or why. Only confirm if that VIP assignment belongs to this request. Twitch will be checked again before the request is resolved.</div>
+          <label class="inline-check vip-confirm-check"><input id="vipConfirmOwnership" type="checkbox" required> I confirm that this viewer’s current VIP assignment belongs to this request.</label>
+          <div id="vipConfirmDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
+          <div class="vip-dialog-actions"><button id="vipConfirmBtn" type="submit" disabled>Confirm &amp; Fulfill</button><button id="vipCancelConfirmBtn" class="secondary" type="button">Cancel</button></div>
         </form>
       </dialog>
     </div>

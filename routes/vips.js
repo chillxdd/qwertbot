@@ -28,24 +28,72 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
     };
   }
 
-  const body = (req) => req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-  const duration = (req) => ({ durationAmount: body(req).durationAmount, durationUnit: body(req).durationUnit });
+  function invalid(message) {
+    return Object.assign(new Error(message), { status: 400, code: 'VIP_VALIDATION_ERROR', deliveryState: 'NOT_SENT' });
+  }
+  function body(req) {
+    if (req.body === undefined) return {};
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw invalid('The request body must be a JSON object.');
+    return req.body;
+  }
+  function parameter(req, name, numeric = false) {
+    const value = req.params?.[name];
+    if (typeof value !== 'string' || !(numeric ? /^\d{1,25}$/ : /^[A-Za-z0-9_-]{1,200}$/).test(value)) {
+      throw invalid(`A valid ${name === 'userId' ? 'viewer' : name === 'rewardId' ? 'reward' : 'redemption'} ID is required.`);
+    }
+    return value;
+  }
+  function pick(input, fields) {
+    return Object.fromEntries(fields.filter((field) => Object.hasOwn(input, field)).map((field) => [field, input[field]]));
+  }
+  function vipType(input) {
+    if (Object.hasOwn(input, 'vipType') && !['temporary', 'permanent'].includes(input.vipType)) {
+      throw invalid('VIP type must be temporary or permanent.');
+    }
+    return Object.hasOwn(input, 'vipType') ? { vipType: input.vipType } : {};
+  }
+  function rewardInput(req) {
+    const input = body(req);
+    return { ...pick(input, ['title', 'prompt', 'cost', 'durationAmount', 'durationUnit',
+      'enabled', 'paused', 'globalCooldownSeconds', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input) };
+  }
+  const duration = (req) => pick(body(req), ['durationAmount', 'durationUnit']);
+  function grantInput(req) {
+    const input = body(req);
+    return { username: input.username, ...vipType(input),
+      ...(input.vipType === 'permanent' ? {} : pick(input, ['durationAmount', 'durationUnit'])) };
+  }
+  function confirmation(req) {
+    const input = body(req);
+    if (input.confirmed !== true) throw invalid('Explicit confirmation is required before adopting this VIP assignment.');
+    if (typeof input.verificationId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(input.verificationId)) {
+      throw invalid('Verify this redemption before confirming its VIP assignment.');
+    }
+    // The service rechecks this evidence against the exact receipt and current
+    // Twitch state. A caller cannot supply their own user, type, expiry or actor.
+    return { confirmed: true, verificationId: input.verificationId };
+  }
   app.get('/vips/state', requireModSession, handler((manager) => manager.getState(), 'state'));
-  app.post('/vips/rewards', requireModSession, handler((manager, req) => manager.createReward(body(req)), 'reward'));
+  app.post('/vips/rewards', requireModSession, handler((manager, req) => manager.createReward(rewardInput(req)), 'reward'));
   app.patch('/vips/rewards/:rewardId', requireModSession,
-    handler((manager, req) => manager.updateReward(String(req.params.rewardId || ''), body(req)), 'reward'));
+    handler((manager, req) => manager.updateReward(parameter(req, 'rewardId'), rewardInput(req)), 'reward'));
   app.post('/vips/grants', requireModSession,
-    handler((manager, req) => manager.grant({ username: body(req).username, ...duration(req) }), 'grant'));
+    handler((manager, req) => manager.grant(grantInput(req)), 'grant'));
   app.post('/vips/grants/:userId/extend', requireModSession,
-    handler((manager, req) => manager.extend(String(req.params.userId || ''), duration(req)), 'grant'));
+    handler((manager, req) => manager.extend(parameter(req, 'userId', true), duration(req)), 'grant'));
   app.post('/vips/grants/:userId/revoke', requireModSession,
-    handler((manager, req) => manager.revoke(String(req.params.userId || '')), 'grant'));
+    handler((manager, req) => manager.revoke(parameter(req, 'userId', true)), 'grant'));
   app.post('/vips/grants/:userId/permanent', requireModSession,
-    handler((manager, req) => manager.makePermanent(String(req.params.userId || '')), 'grant'));
+    handler((manager, req) => manager.makePermanent(parameter(req, 'userId', true)), 'grant'));
   app.post('/vips/redemptions/:redemptionId/retry', requireModSession,
-    handler((manager, req) => manager.retryRedemption(String(req.params.redemptionId || '')), 'redemption'));
+    handler((manager, req) => manager.retryRedemption(parameter(req, 'redemptionId')), 'redemption'));
   app.post('/vips/redemptions/:redemptionId/reject', requireModSession,
-    handler((manager, req) => manager.rejectRedemption(String(req.params.redemptionId || '')), 'redemption'));
+    handler((manager, req) => manager.rejectRedemption(parameter(req, 'redemptionId')), 'redemption'));
+  app.post('/vips/redemptions/:redemptionId/verify', requireModSession,
+    handler((manager, req) => manager.verifyRedemption(parameter(req, 'redemptionId')), 'redemption'));
+  app.post('/vips/redemptions/:redemptionId/confirm', requireModSession,
+    handler((manager, req) => manager.confirmRedemption(parameter(req, 'redemptionId'), confirmation(req),
+      { actor: 'authenticated_webui' }), 'redemption'));
 }
 
 module.exports = { registerVipRoutes };

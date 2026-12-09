@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createTemporaryVipManager, normalizeDuration, normalizeReward, rewardBody } = require('../services/temporaryVips');
+const { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, rewardBody, VERIFICATION_MAX_AGE_MS } = require('../services/temporaryVips');
 
 const clone = (value) => value == null ? value : structuredClone(value);
 const apiError = (message, status, extra = {}) => Object.assign(new Error(message), { status, deliveryState: 'NOT_SENT', ...extra });
@@ -473,4 +473,385 @@ test('failed live authorization check disables the relevant controls without dis
   assert.equal(state.authorization.canManageVips, false);
   assert.equal(state.authorization.canManageRewards, true);
   assert.match(state.authorization.error, /Reconnect/);
+});
+
+async function permanentReward(f) {
+  await f.manager.updateReward('reward1', { vipType: 'permanent', title: 'Permanent VIP' });
+}
+async function unknownAssignment(f, { present = true, id = 'redeem1' } = {}) {
+  f.faults.addVip = (userId) => {
+    if (present) f.vips.set(userId, f.user(userId));
+    throw apiError('Assignment response lost', 502, { deliveryState: 'UNKNOWN' });
+  };
+  assert.equal((await f.manager.handleRedemption(f.event(id))).status, 'review');
+  delete f.faults.addVip;
+}
+const mutationCount = (f) => f.calls.filter(([method]) => ['addVip', 'removeVip', 'createReward', 'updateReward', 'updateRedemption'].includes(method)).length;
+
+test('permanent entitlement needs no duration while unsupported VIP types are rejected', () => {
+  assert.deepEqual(normalizeEntitlement({ vipType: 'permanent' }), {
+    vipType: 'permanent', durationAmount: null, durationUnit: null, durationSeconds: null
+  });
+  assert.equal(normalizeReward({ title: 'Permanent VIP', cost: 100, vipType: 'permanent' }).vipType, 'permanent');
+  assert.throws(() => normalizeEntitlement({ vipType: 'forever' }), /VIP type/);
+  assert.throws(() => normalizeEntitlement({ vipType: 'temporary' }), /Choose/);
+});
+
+test('new Permanent VIP redemption has no expiry, survives restarts, and can be explicitly revoked', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  const result = await f.manager.handleRedemption(f.event());
+  assert.equal(result.vipType, 'permanent');
+  assert.equal(result.status, 'fulfilled');
+  let grant = await f.store.get('grant', '11');
+  assert.equal(grant.managed, true);
+  assert.equal(grant.status, 'permanent');
+  assert.equal(grant.expiresAt, null);
+  f.clock.value += 1000 * 86400000;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  const state = await f.manager.getState();
+  assert.equal(state.vips[0].vipType, 'permanent');
+  assert.equal(state.vips[0].canRevoke, true);
+  assert.equal(state.vips[0].canExtend, false);
+  await f.manager.revoke('11');
+  grant = await f.store.get('grant', '11');
+  assert.equal(grant.status, 'revoked');
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('Permanent VIP repeats and existing untracked badges refund without taking ownership', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  await f.manager.handleRedemption(f.event());
+  assert.equal((await f.manager.handleRedemption(f.event('repeat'))).status, 'refunded');
+  assert.equal(f.count('addVip'), 1);
+  f.vips.set('12', f.user('12'));
+  assert.equal((await f.manager.handleRedemption(f.event('outside', '12'))).status, 'refunded');
+  assert.equal(await f.store.get('grant', '12'), null);
+  assert.equal(f.vips.has('12'), true);
+});
+
+test('Permanent VIP reward upgrades an owned Temporary VIP without another Add VIP call', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 60000;
+  await permanentReward(f);
+  assert.equal((await f.manager.handleRedemption(f.event('upgrade'))).status, 'fulfilled');
+  const grant = await f.store.get('grant', '11');
+  assert.equal(grant.vipType, 'permanent');
+  assert.equal(grant.expiresAt, null);
+  assert.equal((await f.store.get('redemption', 'upgrade')).mode, 'upgrade');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('canceling a pending permanent upgrade restores its prior temporary expiry exactly', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  f.clock.value += 60000;
+  await permanentReward(f);
+  f.faults.updateRedemption = () => { throw apiError('Settlement unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  await f.manager.handleRedemption(f.event('upgrade'));
+  assert.equal((await f.store.get('grant', '11')).vipType, 'permanent');
+  f.requests.get('upgrade').status = 'CANCELED';
+  f.clock.value += 60000;
+  await f.restart().runMaintenance({ scan: false });
+  const restored = await f.store.get('grant', '11');
+  assert.equal(restored.vipType, 'temporary');
+  assert.equal(restored.status, 'active');
+  assert.equal(+restored.expiresAt, expiry);
+  assert.equal((await f.store.get('redemption', 'upgrade')).status, 'refunded');
+  assert.equal(f.count('removeVip'), 0);
+  f.clock.value = expiry + 1;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('canceling a newly assigned Permanent VIP removes only that confirmed badge', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  f.faults.updateRedemption = () => { throw apiError('Settlement unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  await f.manager.handleRedemption(f.event());
+  f.requests.get('redeem1').status = 'CANCELED';
+  f.clock.value += 60000;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'refunded');
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('reward history preserves both temporary and permanent entitlements across edits', async () => {
+  const f = await fixture();
+  const temporary = f.event('old-temp');
+  f.clock.value += 60000;
+  await permanentReward(f);
+  const permanent = f.event('old-permanent', '12');
+  f.clock.value += 60000;
+  await f.manager.updateReward('reward1', { vipType: 'temporary', durationAmount: 1, durationUnit: 'hours', title: 'Hour VIP' });
+  const hourly = f.event('new-hour', '13');
+  await f.manager.acceptRedemption(temporary);
+  await f.manager.acceptRedemption(permanent);
+  await f.manager.acceptRedemption(hourly);
+  assert.equal((await f.store.get('redemption', 'old-temp')).vipType, 'temporary');
+  assert.equal((await f.store.get('redemption', 'old-temp')).durationSeconds, 604800);
+  assert.equal((await f.store.get('redemption', 'old-permanent')).vipType, 'permanent');
+  assert.equal((await f.store.get('redemption', 'old-permanent')).durationSeconds, null);
+  assert.equal((await f.store.get('redemption', 'new-hour')).durationSeconds, 3600);
+});
+
+test('failed or uncertain pause cannot install a timed downgrade behind a Permanent VIP reward', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  f.faults.updateReward = (_id, body) => {
+    if (body.is_paused === true) throw apiError('Pause response lost', 502, { deliveryState: 'UNKNOWN' });
+  };
+  await assert.rejects(f.manager.updateReward('reward1', { vipType: 'temporary', durationAmount: 1, durationUnit: 'minutes', title: 'Minute VIP' }), /did not confirm the reward pause/);
+  assert.equal((await f.store.get('reward', 'reward1')).vipType, 'permanent');
+  assert.equal(f.rewards.get('reward1').title, 'Permanent VIP');
+});
+
+test('post-pause database failure leaves a reward paused without changing its entitlement', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (stage === 'before' && kind === 'reward' && patch.vipType === 'temporary') throw new Error('database unavailable');
+  };
+  await assert.rejects(f.manager.updateReward('reward1', { vipType: 'temporary', durationAmount: 1, durationUnit: 'minutes', title: 'Minute VIP' }), /database unavailable/);
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  assert.equal((await f.store.get('reward', 'reward1')).vipType, 'permanent');
+});
+
+test('manual Permanent VIP grant and legacy explicit permanent state remain manually revocable', async () => {
+  const f = await fixture();
+  const result = await f.manager.grant({ username: 'viewer11', vipType: 'permanent' });
+  assert.equal(result.operation.vipType, 'permanent');
+  assert.equal((await f.store.get('grant', '11')).expiresAt, null);
+  await f.store.set('grant', '11', { vipType: undefined, status: 'permanent', managed: false });
+  const state = await f.manager.getState();
+  assert.equal(state.vips[0].vipType, 'permanent');
+  assert.equal(state.vips[0].canRevoke, true);
+  await f.manager.revoke('11');
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('outside Permanent VIP removal resumes after crashing at its first durable intent', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  await f.manager.handleRedemption(f.event('keep', '12'));
+  f.vips.set('11', f.user('11'));
+  let crashed = false;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (!crashed && stage === 'after' && kind === 'grant' && patch.manualRevokeRequestedAt) { crashed = true; throw new Error('crash after intent'); }
+  };
+  await assert.rejects(f.manager.revoke('11'), /crash after intent/);
+  assert.equal((await f.store.get('grant', '11')).status, 'revoking');
+  assert.equal(f.vips.has('11'), true);
+  f.store.fault = null;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.vips.has('12'), true);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('Verify reads exact membership and redemption without mutating Twitch', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  const before = mutationCount(f);
+  const result = await f.manager.verifyRedemption('redeem1');
+  assert.equal(mutationCount(f), before);
+  assert.equal(result.operation.recovery.vipStatus, 'present');
+  assert.equal(result.operation.recovery.redemptionStatus, 'UNFULFILLED');
+  assert.equal(result.operation.canConfirm, true);
+  assert.equal(result.operation.canRetry, false);
+  assert.match(result.operation.recovery.verificationId, /^[a-f0-9-]{36}$/);
+  assert.match(result.operation.recoveryReason, /does not prove/);
+  const state = await f.manager.getState();
+  assert.equal(state.vips[0].origin, 'unconfirmed');
+  assert.match(state.vips[0].originDetail, /assignment needs review/);
+  await assert.rejects(f.manager.revoke('11'), /unresolved VIP operation/);
+});
+
+test('Confirm requires explicit approval, persists ownership before fulfillment, and never reapplies time', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  const verify = await f.manager.verifyRedemption('redeem1');
+  const verificationId = verify.operation.recovery.verificationId;
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: false, verificationId }), /Explicitly confirm/);
+  f.clock.value += 120000;
+  f.faults.updateRedemption = async () => {
+    const grant = await f.store.get('grant', '11');
+    const receipt = await f.store.get('redemption', 'redeem1');
+    assert.equal(grant.managed, true);
+    assert.equal(receipt.confirmation.actor, 'authenticated_webui');
+    assert.equal(+grant.expiresAt, f.clock.value + 604800000);
+  };
+  const result = await f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId }, { actor: 'authenticated_webui' });
+  assert.equal(result.operation.status, 'fulfilled');
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  f.clock.value += 3600000;
+  await f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId });
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry);
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('updateRedemption'), 1);
+});
+
+test('permanent confirmation adopts the reviewed badge without assigning an expiry', async () => {
+  const f = await fixture();
+  await permanentReward(f);
+  await unknownAssignment(f);
+  const verify = await f.manager.verifyRedemption('redeem1');
+  await f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: verify.operation.recovery.verificationId });
+  const grant = await f.store.get('grant', '11');
+  assert.equal(grant.vipType, 'permanent');
+  assert.equal(grant.expiresAt, null);
+  f.clock.value += 1000 * 86400000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+});
+
+test('verified absence offers Retry, while unknown membership or request state never masquerades as absence', async () => {
+  const f = await fixture();
+  await unknownAssignment(f, { present: false });
+  const verify = await f.manager.verifyRedemption('redeem1');
+  assert.equal(verify.operation.recovery.vipStatus, 'absent');
+  assert.equal(verify.operation.canRetry, true);
+  assert.equal(verify.operation.canConfirm, false);
+  assert.equal((await f.manager.retryRedemption('redeem1')).operation.status, 'fulfilled');
+  const other = await fixture();
+  await unknownAssignment(other);
+  other.faults.getVip = () => { throw apiError('Membership unavailable', 503); };
+  let checked = await other.manager.verifyRedemption('redeem1');
+  assert.equal(checked.operation.recovery.vipStatus, 'unknown');
+  assert.equal(checked.operation.canRetry, false);
+  assert.equal(checked.operation.canConfirm, false);
+  delete other.faults.getVip;
+  other.faults.getRedemption = () => { throw apiError('Request unavailable', 503); };
+  checked = await other.manager.verifyRedemption('redeem1');
+  assert.equal(checked.operation.recovery.vipStatus, 'present');
+  assert.equal(checked.operation.recovery.redemptionStatus, 'UNKNOWN');
+  assert.equal(checked.operation.canConfirm, false);
+  assert.equal(checked.operation.canRetry, false);
+});
+
+test('confirmation tokens are request-specific, expire, and are invalidated by failed re-verification', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  let checked = await f.manager.verifyRedemption('redeem1');
+  const old = checked.operation.recovery.verificationId;
+  f.clock.value += VERIFICATION_MAX_AGE_MS + 1;
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: old }), /current eligible verification/);
+  checked = await f.manager.verifyRedemption('redeem1');
+  const fresh = checked.operation.recovery.verificationId;
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: old }), /current eligible verification/);
+  f.faults.getVip = () => { throw apiError('Membership unavailable', 503); };
+  await f.manager.verifyRedemption('redeem1');
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: fresh }), /current eligible verification/);
+  assert.equal(await f.store.get('grant', '11'), null);
+});
+
+test('confirmation rechecks membership and will not overwrite a newer grant', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  let checked = await f.manager.verifyRedemption('redeem1');
+  f.vips.delete('11');
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: checked.operation.recovery.verificationId }), /no longer a VIP/);
+  assert.equal(await f.store.get('grant', '11'), null);
+  f.vips.set('11', f.user('11'));
+  checked = await f.manager.verifyRedemption('redeem1');
+  await f.store.set('grant', '11', { broadcasterId: '99', managed: true, status: 'permanent', vipType: 'permanent', revision: 1, lastOperationId: 'another-grant' });
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: checked.operation.recovery.verificationId }), /cannot overwrite another grant/);
+  assert.equal((await f.store.get('grant', '11')).lastOperationId, 'another-grant');
+  assert.equal(f.requests.get('redeem1').status, 'UNFULFILLED');
+});
+
+test('Verify closes externally canceled or fulfilled unapplied requests without claiming badge ownership', async () => {
+  for (const status of ['CANCELED', 'FULFILLED']) {
+    const f = await fixture();
+    await unknownAssignment(f);
+    f.requests.get('redeem1').status = status;
+    const before = mutationCount(f);
+    const result = await f.manager.verifyRedemption('redeem1');
+    assert.equal(mutationCount(f), before);
+    assert.equal(result.operation.status, status === 'CANCELED' ? 'canceled' : 'external_fulfilled');
+    assert.equal(result.operation.canConfirm, false);
+    assert.equal(result.operation.canReject, false);
+    assert.equal(await f.store.get('grant', '11'), null);
+    assert.equal(f.vips.has('11'), true);
+    await f.manager.revoke('11');
+    assert.equal(f.vips.has('11'), false);
+  }
+});
+
+test('terminal Twitch status observed during confirmation prevents adoption and clears the obsolete review', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  const checked = await f.manager.verifyRedemption('redeem1');
+  f.requests.get('redeem1').status = 'CANCELED';
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: checked.operation.recovery.verificationId }), /already resolved/);
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'canceled');
+  assert.equal(await f.store.get('grant', '11'), null);
+  assert.equal(f.vips.has('11'), true);
+});
+
+test('confirmed-but-unapplied terminal conflicts release the viewer while preserving a different grant', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  await f.store.set('redemption', 'redeem1', { status: 'review', phase: 'confirmed', applied: false });
+  await f.store.set('grant', '11', { broadcasterId: '99', userId: '11', managed: true, vipType: 'permanent', status: 'permanent', revision: 1, lastOperationId: 'another-grant' });
+  f.requests.get('redeem1').status = 'CANCELED';
+  const before = mutationCount(f);
+  assert.equal((await f.manager.verifyRedemption('redeem1')).operation.status, 'canceled');
+  assert.equal(mutationCount(f), before);
+  assert.equal((await f.store.get('grant', '11')).lastOperationId, 'another-grant');
+  await f.manager.revoke('11');
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('terminal applied requests whose grant was replaced close without modifying the replacement', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  await f.store.set('redemption', 'redeem1', { status: 'review' });
+  await f.store.set('grant', '11', { vipType: 'permanent', status: 'permanent', revision: 2, expiresAt: null, lastOperationId: 'new-permanent' });
+  f.requests.get('redeem1').status = 'CANCELED';
+  const before = mutationCount(f);
+  const checked = await f.manager.verifyRedemption('redeem1');
+  assert.equal(checked.operation.status, 'canceled');
+  assert.match(checked.operation.lastError, /another saved grant/);
+  assert.equal(mutationCount(f), before);
+  assert.equal((await f.store.get('grant', '11')).lastOperationId, 'new-permanent');
+});
+
+test('confirmation checkpoint survives a grant-save failure without resetting its approved expiry', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  const checked = await f.manager.verifyRedemption('redeem1');
+  const token = checked.operation.recovery.verificationId;
+  let crashed = false;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (!crashed && stage === 'before' && kind === 'grant' && patch.status === 'active') { crashed = true; throw new Error('grant save failed'); }
+  };
+  await assert.rejects(f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: token }), /grant save failed/);
+  const receipt = await f.store.get('redemption', 'redeem1');
+  assert.equal(receipt.phase, 'confirmed');
+  assert.equal(receipt.confirmation.verificationId, token);
+  const expiry = +receipt.plannedExpiresAt;
+  f.store.fault = null;
+  f.clock.value += 60000;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry);
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('a mismatched exact redemption identity remains Unknown and cannot be confirmed', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  f.requests.get('redeem1').user_id = '12';
+  const checked = await f.manager.verifyRedemption('redeem1');
+  assert.equal(checked.operation.recovery.redemptionStatus, 'UNKNOWN');
+  assert.match(checked.operation.recovery.redemptionError, /identity does not match/);
+  assert.equal(checked.operation.canConfirm, false);
+  assert.equal(checked.operation.canRetry, false);
 });

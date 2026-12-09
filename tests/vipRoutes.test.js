@@ -3,17 +3,29 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { registerVipRoutes } = require('../routes/vips');
+const { createModSessionManager } = require('../middleware/modSession');
+
+const VERIFICATION_ID = 'd8387c06-451a-4084-b95c-8ec11ce37a81';
 
 function fixture({ connected = true, manager = {} } = {}) {
   const routes = [];
-  const requireModSession = () => {};
+  const sessions = createModSessionManager({ password: 'test-password' });
+  let sessionCookie = '';
+  sessions.createSession({ setHeader: (_name, value) => { sessionCookie = value.split(';')[0]; } });
+  const requireModSession = sessions.requireSession;
   const app = Object.fromEntries(['get', 'post', 'patch'].map((method) => [method, (path, ...handlers) => routes.push({ method, path, handlers })]));
   registerVipRoutes(app, { requireModSession, getDatabaseConnected: () => connected, getVipManager: () => manager });
   const invoke = async (path, request = {}) => {
     const route = routes.find((entry) => entry.path === path);
     const res = { statusCode: 200, headers: {}, status(value) { this.statusCode = value; return this; },
       setHeader(key, value) { this.headers[key] = value; }, json(value) { this.body = value; return this; } };
-    await route.handlers.at(-1)({ params: {}, body: {}, ...request }, res);
+    const req = { params: {}, body: {}, headers: { cookie: sessionCookie }, ...request };
+    let index = -1;
+    const next = () => {
+      index += 1;
+      return route.handlers[index]?.(req, res, next);
+    };
+    await next();
     return res;
   };
   return { routes, requireModSession, invoke };
@@ -21,7 +33,7 @@ function fixture({ connected = true, manager = {} } = {}) {
 
 test('every VIP control and state endpoint requires the existing moderator session', () => {
   const { routes, requireModSession } = fixture();
-  assert.equal(routes.length, 9);
+  assert.equal(routes.length, 11);
   for (const route of routes) assert.equal(route.handlers[0], requireModSession, route.path);
   assert.equal(routes.filter((route) => route.method === 'get').length, 1);
 });
@@ -51,4 +63,130 @@ test('VIP state is not cached and failure responses expose recovery metadata wit
   const res = await invoke('/vips/redemptions/:redemptionId/retry', { params: { redemptionId: 'redemption-1' } });
   assert.equal(res.statusCode, 429); assert.equal(res.body.retryAfterMs, 10000);
   assert.equal(res.body.retryable, true); assert.doesNotMatch(JSON.stringify(res.body), /secret/);
+});
+
+test('permanent VIP grants ignore durations and client-supplied ownership or identity', async () => {
+  let args;
+  const { invoke } = fixture({ manager: { grant: async (input) => { args = input; return { operation: { vipType: input.vipType } }; } } });
+  const res = await invoke('/vips/grants', { body: { username: '@Viewer', vipType: 'permanent',
+    durationAmount: 999999999, durationUnit: 'weeks', userId: 'another-viewer', expiresAt: '2099-01-01',
+    managed: true, protected: false, actor: 'broadcaster' } });
+  assert.equal(res.body.success, true);
+  assert.deepEqual(args, { username: '@Viewer', vipType: 'permanent' });
+});
+
+test('reward create and update allow only reward settings including the VIP type', async () => {
+  const calls = [];
+  const { invoke } = fixture({ manager: {
+    createReward: async (input) => { calls.push(['create', input]); return {}; },
+    updateReward: async (id, input) => { calls.push(['update', id, input]); return {}; }
+  } });
+  await invoke('/vips/rewards', { body: { title: 'Permanent VIP', cost: 100000, vipType: 'permanent',
+    enabled: true, should_redemptions_skip_request_queue: true, broadcasterId: '999',
+    configuredAt: '1990-01-01', durationSeconds: 1, rewardId: 'client-chosen-id', actor: 'owner' } });
+  await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' }, body: {
+    vipType: 'temporary', durationAmount: 7, durationUnit: 'days', paused: true, durationHistory: [{ corrupted: true }]
+  } });
+  assert.deepEqual(calls, [
+    ['create', { title: 'Permanent VIP', cost: 100000, enabled: true, vipType: 'permanent' }],
+    ['update', 'reward-1', { durationAmount: 7, durationUnit: 'days', paused: true, vipType: 'temporary' }]
+  ]);
+});
+
+test('unknown VIP type and invalid JSON object bodies are rejected before calling the manager', async () => {
+  let calls = 0;
+  const { invoke } = fixture({ manager: {
+    grant: async () => { calls += 1; }, createReward: async () => { calls += 1; },
+    updateReward: async () => { calls += 1; }, confirmRedemption: async () => { calls += 1; }
+  } });
+  for (const vipType of ['forever', 'PERMANENT', true, null, { value: 'permanent' }]) {
+    assert.equal((await invoke('/vips/grants', { body: { username: 'viewer', vipType } })).statusCode, 400);
+    assert.equal((await invoke('/vips/rewards', { body: { title: 'VIP', cost: 1, vipType } })).statusCode, 400);
+    assert.equal((await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' }, body: { vipType } })).statusCode, 400);
+  }
+  for (const body of [null, [], 'confirmed', true, 7]) {
+    const res = await invoke('/vips/redemptions/:redemptionId/confirm', { params: { redemptionId: 'redeem-1' }, body });
+    assert.equal(res.statusCode, 400); assert.equal(res.body.code, 'VIP_VALIDATION_ERROR');
+  }
+  assert.equal(calls, 0);
+});
+
+test('verification invokes only the service read/check method for the exact requested receipt', async () => {
+  const calls = [];
+  const { invoke } = fixture({ manager: {
+    verifyRedemption: async (...args) => { calls.push(['verify', ...args]); return { operation: { recovery: { verificationId: VERIFICATION_ID } } }; },
+    confirmRedemption: async () => { calls.push(['confirm']); }, grant: async () => { calls.push(['grant']); }
+  } });
+  const res = await invoke('/vips/redemptions/:redemptionId/verify', { params: { redemptionId: 'redeem-1' },
+    body: { confirmed: true, vipType: 'permanent', userId: 'different-user', actor: 'broadcaster' } });
+  assert.deepEqual(calls, [['verify', 'redeem-1']]);
+  assert.equal(res.body.redemption.operation.recovery.verificationId, VERIFICATION_ID);
+});
+
+test('confirmation requires explicit boolean true and a verification token', async () => {
+  let calls = 0;
+  const { invoke } = fixture({ manager: { confirmRedemption: async () => { calls += 1; } } });
+  for (const body of [{}, { confirmed: false, verificationId: VERIFICATION_ID },
+    { confirmed: 'true', verificationId: VERIFICATION_ID }, { confirmed: 1, verificationId: VERIFICATION_ID },
+    { confirm: true, verificationId: VERIFICATION_ID }, { confirmed: true },
+    { confirmed: true, verificationId: '' }, { confirmed: true, verificationId: {} },
+    { confirmed: true, verificationId: ' '.repeat(36) }, { confirmed: true, verificationId: 'x'.repeat(129) }]) {
+    const res = await invoke('/vips/redemptions/:redemptionId/confirm', { params: { redemptionId: 'redeem-1' }, body });
+    assert.equal(res.statusCode, 400); assert.equal(res.body.code, 'VIP_VALIDATION_ERROR');
+  }
+  assert.equal(calls, 0);
+});
+
+test('confirmation forwards only the reviewed evidence token and an honest server-created audit actor', async () => {
+  let args;
+  const { invoke } = fixture({ manager: { confirmRedemption: async (...input) => { args = input; return { message: 'Confirmed.' }; } } });
+  const res = await invoke('/vips/redemptions/:redemptionId/confirm', { params: { redemptionId: 'redeem-1' }, body: {
+    confirmed: true, verificationId: VERIFICATION_ID, userId: 'different-user', vipType: 'permanent',
+    durationAmount: 100, durationUnit: 'weeks', expiresAt: '2099-01-01', actor: 'channel-owner',
+    recovery: { vipStatus: 'present' }, authorized: true
+  } });
+  assert.equal(res.body.success, true);
+  assert.deepEqual(args, ['redeem-1', { confirmed: true, verificationId: VERIFICATION_ID }, { actor: 'authenticated_webui' }]);
+});
+
+test('a service rejection of stale or mismatched evidence is surfaced without reporting confirmation success', async () => {
+  const { invoke } = fixture({ manager: { confirmRedemption: async (_id, input) => {
+    assert.equal(input.verificationId, VERIFICATION_ID);
+    throw Object.assign(new Error('Verification no longer matches this redemption. Verify again.'), { status: 409, code: 'VIP_VERIFICATION_STALE' });
+  } } });
+  const res = await invoke('/vips/redemptions/:redemptionId/confirm', { params: { redemptionId: 'different-receipt' },
+    body: { confirmed: true, verificationId: VERIFICATION_ID } });
+  assert.equal(res.statusCode, 409); assert.equal(res.body.success, false);
+  assert.equal(res.body.code, 'VIP_VERIFICATION_STALE');
+});
+
+test('verify and confirm require an authenticated WebUI session and connected database', async () => {
+  let calls = 0;
+  const manager = { verifyRedemption: async () => { calls += 1; }, confirmRedemption: async () => { calls += 1; } };
+  const { invoke } = fixture({ manager });
+  for (const suffix of ['verify', 'confirm']) {
+    const res = await invoke(`/vips/redemptions/:redemptionId/${suffix}`, { params: { redemptionId: 'redeem-1' },
+      headers: { cookie: 'sqwert_mod_session=forged' }, body: { confirmed: true, verificationId: VERIFICATION_ID } });
+    assert.equal(res.statusCode, 401);
+  }
+  const offline = fixture({ connected: false, manager });
+  for (const suffix of ['verify', 'confirm']) {
+    assert.equal((await offline.invoke(`/vips/redemptions/:redemptionId/${suffix}`, { params: { redemptionId: 'redeem-1' },
+      body: { confirmed: true, verificationId: VERIFICATION_ID } })).statusCode, 503);
+  }
+  assert.equal(calls, 0);
+});
+
+test('malformed route identifiers do not reach VIP lifecycle methods', async () => {
+  let calls = 0;
+  const { invoke } = fixture({ manager: { verifyRedemption: async () => { calls += 1; },
+    confirmRedemption: async () => { calls += 1; }, revoke: async () => { calls += 1; } } });
+  for (const redemptionId of ['', 'other/receipt', { $ne: null }, 'x'.repeat(201)]) {
+    for (const suffix of ['verify', 'confirm']) {
+      assert.equal((await invoke(`/vips/redemptions/:redemptionId/${suffix}`, { params: { redemptionId },
+        body: { confirmed: true, verificationId: VERIFICATION_ID } })).statusCode, 400);
+    }
+  }
+  assert.equal((await invoke('/vips/grants/:userId/revoke', { params: { userId: 'not-a-twitch-id' } })).statusCode, 400);
+  assert.equal(calls, 0);
 });

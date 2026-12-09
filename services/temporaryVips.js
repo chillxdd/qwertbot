@@ -6,6 +6,7 @@ const { createVipStore } = require('./vipStore');
 
 const DURATION_UNITS = Object.freeze({ minutes: 60, hours: 3600, days: 86400, weeks: 604800 });
 const MAX_DURATION_SECONDS = 365 * 86400;
+const VERIFICATION_MAX_AGE_MS = 5 * 60000;
 const WORK_STATES = ['pending', 'granting', 'fulfill_pending', 'refund_pending'];
 const BLOCKING_STATES = ['granting', 'review', 'fulfill_pending'];
 const TERMINAL_STATES = ['fulfilled', 'refunded', 'canceled', 'external_fulfilled', 'done', 'failed'];
@@ -27,6 +28,18 @@ function normalizeDuration(input = {}) {
   if (durationSeconds > MAX_DURATION_SECONDS) throw problem('Each VIP duration must be between 1 minute and 365 days.');
   return { durationAmount, durationUnit, durationSeconds };
 }
+function vipTypeOf(record) {
+  // Old v37.2 rewards/receipts are temporary. Only an explicit permanent grant
+  // is permanent; a revoked/expired record with no expiry is never upgraded.
+  return record?.vipType === 'permanent' || record?.status === 'permanent' ? 'permanent' : 'temporary';
+}
+function normalizeEntitlement(input = {}) {
+  const vipType = input.vipType === undefined ? 'temporary' : String(input.vipType).trim().toLowerCase();
+  if (!['temporary', 'permanent'].includes(vipType)) throw problem('VIP type must be Temporary VIP or Permanent VIP.');
+  return vipType === 'permanent'
+    ? { vipType, durationAmount: null, durationUnit: null, durationSeconds: null }
+    : { vipType, ...normalizeDuration(input) };
+}
 function normalizeReward(input = {}, current = {}) {
   const merged = { ...current, ...input };
   const title = String(merged.title || '').trim();
@@ -37,7 +50,7 @@ function normalizeReward(input = {}, current = {}) {
     if (Object.hasOwn(input, field) && typeof input[field] !== 'boolean') throw problem(`${field} must be true or false.`);
   }
   return { title, prompt, cost: integer(merged.cost, 'Channel Point cost', 1, 1000000000),
-    ...normalizeDuration(merged), enabled: merged.enabled !== false, paused: merged.paused === true,
+    ...normalizeEntitlement(merged), enabled: merged.enabled !== false, paused: merged.paused === true,
     globalCooldownSeconds: integer(merged.globalCooldownSeconds ?? 0, 'Reward cooldown', 0, 604800),
     maxPerStream: integer(merged.maxPerStream ?? 0, 'Per-stream limit', 0, 1000000000),
     maxPerUserPerStream: integer(merged.maxPerUserPerStream ?? 0, 'Per-viewer limit', 0, 1000000000) };
@@ -58,9 +71,10 @@ function rewardBody(config) {
 function durationHistory(current, next, effectiveAt) {
   const history = Array.isArray(current?.durationHistory) && current.durationHistory.length
     ? [...current.durationHistory]
-    : [{ effectiveAt: new Date(0), ...normalizeDuration(current || next) }];
-  if (current && Number(current.durationSeconds) !== next.durationSeconds) history.push({ effectiveAt: new Date(effectiveAt),
-    durationAmount: next.durationAmount, durationUnit: next.durationUnit, durationSeconds: next.durationSeconds });
+    : [{ effectiveAt: new Date(0), ...normalizeEntitlement(current || next) }];
+  if (current && (vipTypeOf(current) !== next.vipType || Number(current.durationSeconds) !== Number(next.durationSeconds))) {
+    history.push({ effectiveAt: new Date(effectiveAt), ...normalizeEntitlement(next) });
+  }
   return history;
 }
 function durationAtRedemption(reward, redeemedAt) {
@@ -70,7 +84,7 @@ function durationAtRedemption(reward, redeemedAt) {
   for (const version of history) {
     if (finiteTime(version.effectiveAt) <= time) result = version;
   }
-  return { durationAmount: result.durationAmount, durationUnit: result.durationUnit, durationSeconds: result.durationSeconds };
+  return normalizeEntitlement(result);
 }
 
 function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: suppliedStore,
@@ -100,7 +114,12 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     })));
   }
   async function write(kind, id, patch, guard) { await guard(); return store.set(kind, id, patch); }
-  const opWrite = (op, patch, guard) => write('redemption', op.id, patch, guard);
+  const opWrite = (op, patch, guard) => {
+    const changed = ['status', 'phase', 'applied', 'plannedExpiresAt', 'mode', 'baseRevision'].some((key) => Object.hasOwn(patch, key));
+    if (changed && !Object.hasOwn(patch, 'recovery')) patch = { ...patch, recoveryGuard: null,
+      ...(op.recovery ? { recovery: { ...op.recovery, verificationId: '', stale: true } } : {}) };
+    return write('redemption', op.id, patch, guard);
+  };
   async function broadcasterId() {
     const result = String(await getBroadcasterId() || '');
     if (!/^\d+$/.test(result)) throw problem('Connect the configured broadcaster in Diagnostics before managing VIPs.', 403);
@@ -109,20 +128,45 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
   function operationView(op) {
     const applied = op.applied === true || op.phase === 'applied';
     const terminal = TERMINAL_STATES.includes(op.status);
+    const vipType = vipTypeOf(op);
+    const recovery = op.recovery || { verificationId: '', checkedAt: null, vipStatus: 'unknown', redemptionStatus: 'UNKNOWN', vipError: '', redemptionError: '' };
+    const fresh = Boolean(recovery.verificationId && !recovery.stale && finiteTime(recovery.checkedAt) > 0 && now() - finiteTime(recovery.checkedAt) <= VERIFICATION_MAX_AGE_MS);
+    const uncertain = !applied && op.phase === 'dispatched' && op.mode === 'add' && ['review', 'granting'].includes(op.status);
+    const queueOpen = recovery.redemptionStatus === 'UNFULFILLED' || (op.source === 'manual' && recovery.redemptionStatus === 'NOT_APPLICABLE');
+    const canConfirm = uncertain && fresh && queueOpen && recovery.vipStatus === 'present' && recovery.confirmationEligible === true;
+    const canRetry = !terminal && ['pending', 'granting', 'review', 'refund_pending', 'fulfill_pending'].includes(op.status) &&
+      (!uncertain || (fresh && queueOpen && recovery.vipStatus === 'absent')) && !(op.status === 'review' && applied);
+    let recoveryReason = '';
+    if (terminal) {
+      if (op.status === 'canceled' || op.status === 'refunded') recoveryReason = 'Twitch canceled this redemption and returned its points. Any unconfirmed existing VIP was left unchanged.';
+      else if (op.status === 'external_fulfilled') recoveryReason = 'Twitch already fulfilled this redemption. It cannot be refunded through the reward queue; check any unconfirmed VIP manually.';
+    } else if (uncertain) {
+      if (!fresh) recoveryReason = 'Verify Twitch status before choosing how to resolve the unconfirmed assignment.';
+      else if (recovery.vipStatus === 'unknown' || !queueOpen) recoveryReason = 'Current Twitch status could not be confirmed. Verify again before confirming or retrying VIP assignment.';
+      else if (recovery.vipStatus === 'absent') recoveryReason = 'The viewer is currently not a VIP. Retry can attempt this request again.';
+      else if (canConfirm) recoveryReason = 'Twitch shows the viewer as a VIP, but membership alone does not prove who assigned it. Confirm only if this badge belongs to this request.';
+      else recoveryReason = 'The saved VIP changed after this request. Confirming it would overwrite another grant, so review it manually.';
+    } else if (op.status === 'review' && applied) recoveryReason = 'VIP was already assigned, but its saved state conflicts with recovery. Review it manually; QwertBot will not apply it again.';
     return { redemptionId: op.id, source: op.source || 'redemption', rewardId: op.rewardId || '',
       rewardTitle: op.rewardTitle || 'Manual VIP', userId: op.userId, username: op.username,
       displayName: op.displayName || op.username, status: op.status, twitchStatus: op.twitchStatus || '',
-      redeemedAt: op.redeemedAt || op.createdAt, expiresAt: op.plannedExpiresAt || null,
-      lastError: op.lastError || '', canRetry: !terminal && ['pending', 'granting', 'review', 'refund_pending', 'fulfill_pending'].includes(op.status),
-      canReject: !terminal && !applied && op.phase !== 'confirmed' && !['fulfill_pending'].includes(op.status) };
+      vipType, durationAmount: op.durationAmount ?? null, durationUnit: op.durationUnit ?? null, durationSeconds: op.durationSeconds ?? null,
+      redeemedAt: op.redeemedAt || op.createdAt, expiresAt: applied || op.phase === 'confirmed' ? op.plannedExpiresAt || null : null,
+      lastError: op.lastError || '', recovery: { ...recovery, stale: !fresh }, recoveryReason,
+      confirmation: op.confirmation ? { confirmedAt: op.confirmation.confirmedAt, actor: op.confirmation.actor,
+        verificationId: op.confirmation.verificationId } : null,
+      canVerify: !terminal || op.status === 'external_fulfilled', canConfirm, canRetry,
+      canReject: !terminal && !applied && op.phase !== 'confirmed' && !['fulfill_pending'].includes(op.status) &&
+        !['CANCELED', 'FULFILLED'].includes(recovery.redemptionStatus) };
   }
   function rewardView(saved, remote) {
     return { rewardId: saved?.rewardId || remote?.id, title: remote?.title ?? saved?.title ?? '',
       prompt: remote?.prompt ?? saved?.prompt ?? '', cost: remote?.cost ?? saved?.cost ?? 0,
       configured: Boolean(saved), enabled: remote?.is_enabled ?? saved?.enabled ?? false,
       paused: remote?.is_paused ?? saved?.paused ?? false,
-      durationAmount: saved?.durationAmount ?? 7, durationUnit: saved?.durationUnit ?? 'days',
-      durationSeconds: saved?.durationSeconds ?? 604800,
+      vipType: vipTypeOf(saved), durationAmount: vipTypeOf(saved) === 'permanent' ? null : saved?.durationAmount ?? 7,
+      durationUnit: vipTypeOf(saved) === 'permanent' ? null : saved?.durationUnit ?? 'days',
+      durationSeconds: vipTypeOf(saved) === 'permanent' ? null : saved?.durationSeconds ?? 604800,
       globalCooldownSeconds: remote ? (remote.global_cooldown_setting?.is_enabled ? remote.global_cooldown_setting.global_cooldown_seconds : 0) : saved?.globalCooldownSeconds || 0,
       maxPerStream: remote ? (remote.max_per_stream_setting?.is_enabled ? remote.max_per_stream_setting.max_per_stream : 0) : saved?.maxPerStream || 0,
       maxPerUserPerStream: remote ? (remote.max_per_user_per_stream_setting?.is_enabled ? remote.max_per_user_per_stream_setting.max_per_user_per_stream : 0) : saved?.maxPerUserPerStream || 0,
@@ -174,7 +218,18 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       if (!remote) throw problem('Only rewards created by this QwertBot Twitch application can be configured here.', 404);
       const config = normalizeReward(input, { ...rewardView(saved, remote), ...(saved || {}) });
       if (saved && saved.broadcasterId !== owner) throw problem('The reward belongs to a different broadcaster.', 409);
-      // Persist configuration before enabling an adopted disabled reward.
+      const changingEntitlement = !saved || vipTypeOf(saved) !== config.vipType || Number(saved.durationSeconds) !== Number(config.durationSeconds);
+      if (changingEntitlement && remote.is_enabled !== false && remote.is_paused !== true) {
+        // Hold new purchases while the visible reward and durable entitlement
+        // move together. A failed/ambiguous pause must never install a downgrade
+        // behind a still-redeemable Permanent VIP title or description.
+        let paused;
+        try { await guard(); paused = await api.updateReward(rewardId, { is_paused: true }); }
+        catch (err) { throw problem(`VIP settings were not changed because Twitch did not confirm the reward pause. Refresh and retry: ${messageOf(err)}`, err.status || 502); }
+        if (paused?.is_paused !== true) throw problem('VIP settings were not changed because Twitch did not confirm the reward pause. Refresh and retry.', 502);
+      }
+      // Once paused, save the new mapping before publishing matching Twitch
+      // fields and resuming. A database failure leaves the reward paused.
       await write('reward', rewardId, { ...config, rewardId, broadcasterId: owner,
         configuredAt: saved?.configuredAt || new Date(now()), durationHistory: durationHistory(saved, config, now()), lastError: '' }, guard);
       let updated;
@@ -273,10 +328,12 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
   }
   async function applyConfirmed(op, guard) {
     const current = await store.get('grant', op.userId);
+    const vipType = vipTypeOf(op);
     if (current?.lastOperationId !== op.id) {
       if (Number(current?.revision || 0) !== Number(op.baseRevision || 0)) return markReview(op, 'The VIP changed while this operation was pending. Review it before applying another duration.', guard);
       await write('grant', op.userId, { userId: op.userId, username: op.username, displayName: op.displayName,
-        broadcasterId: op.broadcasterId, managed: true, status: 'active', expiresAt: op.plannedExpiresAt, grantedAt: op.grantedAt || new Date(now()),
+        broadcasterId: op.broadcasterId, managed: true, vipType, origin: 'qwertbot',
+        status: vipType === 'permanent' ? 'permanent' : 'active', expiresAt: vipType === 'permanent' ? null : op.plannedExpiresAt, grantedAt: op.grantedAt || new Date(now()),
         revision: Number(op.baseRevision || 0) + 1, lastOperationId: op.id, lastError: '',
         revokeReason: '', availableAt: null, lastRewardTitle: op.rewardTitle || 'Manual VIP' }, guard);
     }
@@ -290,11 +347,11 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       completedAt: new Date(now()), lastError: 'The redemption was canceled. Its VIP assignment or extension was reversed.' }, guard);
     if (grant?.lastOperationId === `${op.id}:rollback` || (grant?.lastOperationId === op.id &&
       !grant.managed && ['expired', 'revoked'].includes(grant.status))) return complete();
-    if (!grant?.managed || grant.lastOperationId !== op.id || !['active', 'revoking', 'revoke_pending'].includes(grant.status)) {
+    if (!grant?.managed || grant.lastOperationId !== op.id || !['active', 'permanent', 'revoking', 'revoke_pending'].includes(grant.status)) {
       return markReview(op, 'The redemption was canceled after VIP assignment, but the VIP has since changed. Review it manually; QwertBot left the current VIP untouched.', guard);
     }
-    if (op.mode === 'extend' && op.previousExpiresAt) {
-      await write('grant', op.userId, { expiresAt: op.previousExpiresAt, revision: grant.revision + 1,
+    if (['extend', 'upgrade'].includes(op.mode) && op.previousExpiresAt) {
+      await write('grant', op.userId, { vipType: 'temporary', managed: true, status: 'active', expiresAt: op.previousExpiresAt, revision: grant.revision + 1,
         lastOperationId: `${op.id}:rollback`, lastError: '' }, guard);
     } else {
       const removed = await revokeGrant(grant, 'canceled_redemption', guard);
@@ -354,14 +411,16 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       if (saved?.managed && ['revoking', 'revoke_pending'].includes(saved.status)) {
         return retryLater(op, 'A previous VIP removal is still pending. This request will wait until that removal is confirmed.', guard, 'pending');
       }
-      const owned = Boolean(live && saved?.managed && saved.status === 'active' && saved.broadcasterId === owner);
-      if (live && !owned) return assignmentFailed(op, 'The viewer already has VIP that QwertBot does not manage. Their existing VIP was protected.', current, guard);
+      const owned = Boolean(live && saved?.managed && saved.status === 'active' && vipTypeOf(saved) === 'temporary' && saved.broadcasterId === owner);
+      if (live && !owned) return assignmentFailed(op, 'The viewer already has Permanent VIP or a VIP added outside this request. Their current badge was left unchanged.', current, guard);
       const base = owned ? Math.max(now(), finiteTime(saved.expiresAt)) : now();
-      const expiry = base + op.durationSeconds * 1000;
-      if (!Number.isFinite(expiry) || expiry > 8640000000000000) return assignmentFailed(op, 'The combined VIP duration is too large.', current, guard);
-      op = await opWrite(op, { status: 'granting', phase: 'prepared', mode: owned ? 'extend' : 'add',
-        plannedExpiresAt: new Date(expiry), previousExpiresAt: owned ? saved.expiresAt : null,
-        baseRevision: Number(saved?.revision || 0), grantedAt: saved?.grantedAt || new Date(now()), lastError: '' }, guard);
+      const permanent = vipTypeOf(op) === 'permanent';
+      const expiry = permanent ? null : base + op.durationSeconds * 1000;
+      if (!permanent && (!Number.isFinite(expiry) || expiry > 8640000000000000)) return assignmentFailed(op, 'The combined VIP duration is too large.', current, guard);
+      op = await opWrite(op, { status: 'granting', phase: 'prepared', mode: owned ? (permanent ? 'upgrade' : 'extend') : 'add',
+        vipType: vipTypeOf(op), plannedExpiresAt: permanent ? null : new Date(expiry), previousExpiresAt: owned ? saved.expiresAt : null,
+        previousVipType: owned ? 'temporary' : null, baseRevision: Number(saved?.revision || 0),
+        baseGrantLastOperationId: saved?.lastOperationId || '', grantedAt: saved?.grantedAt || new Date(now()), lastError: '' }, guard);
     }
     if (op.mode === 'add') {
       // Recheck before the first dispatch, including after a prepared-stage
@@ -369,7 +428,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       let live;
       try { live = await api.getVip(op.userId); }
       catch (err) { return retryLater(op, err, guard); }
-      if (live) return assignmentFailed(op, 'The viewer became a VIP before QwertBot assigned it. Existing VIP was protected.', current, guard);
+      if (live) return assignmentFailed(op, 'The viewer became a VIP before QwertBot assigned it. Their current badge was left unchanged.', current, guard);
       op = await opWrite(op, { phase: 'dispatched', attemptedAt: new Date(now()) }, guard);
       try { await guard(); await api.addVip(op.userId); }
       catch (err) {
@@ -380,11 +439,11 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       }
     } else {
       const saved = await store.get('grant', op.userId);
-      if (!saved?.managed || saved.status !== 'active' || Number(saved.revision || 0) !== Number(op.baseRevision || 0)) {
-        return markReview(op, 'The temporary VIP changed before its extension was applied. Review the request before retrying.', guard);
+      if (!saved?.managed || saved.status !== 'active' || vipTypeOf(saved) !== 'temporary' || Number(saved.revision || 0) !== Number(op.baseRevision || 0)) {
+        return markReview(op, 'The Temporary VIP changed before this request was applied. Review the request before retrying.', guard);
       }
       try {
-        if (!await api.getVip(op.userId)) return assignmentFailed(op, 'The viewer is no longer a VIP on Twitch. The extension was not applied.', current, guard);
+        if (!await api.getVip(op.userId)) return assignmentFailed(op, 'The viewer is no longer a VIP on Twitch. The requested change was not applied.', current, guard);
       } catch (err) { return retryLater(op, err, guard); }
     }
     // A durable confirmed stage distinguishes a successful API result from a
@@ -392,7 +451,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     // A delayed/rate-limited assignment still receives its full duration. Once
     // this confirmed checkpoint exists, recovery retains this exact expiry.
     const confirmedAt = now();
-    op = await opWrite(op, { phase: 'confirmed', plannedExpiresAt: new Date(
+    op = await opWrite(op, { phase: 'confirmed', plannedExpiresAt: vipTypeOf(op) === 'permanent' ? null : new Date(
       (op.mode === 'extend' ? Math.max(confirmedAt, finiteTime(op.previousExpiresAt)) : confirmedAt) + op.durationSeconds * 1000),
       grantedAt: op.mode === 'add' ? new Date(confirmedAt) : op.grantedAt }, guard);
     op = await applyConfirmed(op, guard);
@@ -409,17 +468,17 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     await ensureUserReady(user.user_id, guard);
     if (forceExtend) {
       const current = await store.get('grant', user.user_id);
-      if (!current?.managed || current.status !== 'active' || current.broadcasterId !== owner || !await api.getVip(user.user_id)) throw problem('Only an active temporary VIP managed by QwertBot in this channel can be extended.', 409);
+      if (!current?.managed || current.status !== 'active' || vipTypeOf(current) !== 'temporary' || current.broadcasterId !== owner || !await api.getVip(user.user_id)) throw problem('Only an active Temporary VIP managed by QwertBot in this channel can be extended.', 409);
     }
     const op = await store.insert('redemption', `manual-${randomUUID()}`, { source: 'manual', rewardTitle: 'Manual VIP',
       userId: user.user_id, broadcasterId: owner, username: user.login || user.user_login, displayName: user.display_name || user.user_name,
       ...duration, status: 'pending', attempts: 0, availableAt: new Date(now()), redeemedAt: new Date(now()), lastError: '' });
     const result = await processOperation(op, guard);
     if (result.status === 'failed') throw problem(result.lastError, 409);
-    return { operation: operationView(result), message: result.status === 'done' ? 'Temporary VIP saved.' : 'VIP operation saved. Check its status in Redemption History.' };
+    return { operation: operationView(result), message: result.status === 'done' ? `${vipTypeOf(result) === 'permanent' ? 'Permanent' : 'Temporary'} VIP saved.` : 'VIP operation saved. Check its status in Redemption History.' };
   }
   async function grant(input) {
-    const duration = normalizeDuration(input);
+    const duration = normalizeEntitlement(input);
     const username = String(input?.username || '').trim().replace(/^@/, '').toLowerCase();
     if (!/^[a-z0-9_]{1,25}$/.test(username)) throw problem('Enter a valid Twitch username.');
     return locked(async (guard) => {
@@ -429,7 +488,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     });
   }
   async function extend(userId, input) {
-    const duration = normalizeDuration(input);
+    const duration = { vipType: 'temporary', ...normalizeDuration(input) };
     return locked(async (guard) => {
       const saved = await store.get('grant', userId);
       if (!saved) throw problem('Temporary VIP was not found.', 404);
@@ -437,7 +496,8 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     });
   }
   async function revokeGrant(grant, reason, guard) {
-    if (!grant?.managed || !['active', 'revoking', 'revoke_pending'].includes(grant.status)) return grant;
+    if (!grant?.managed || !['active', 'permanent', 'revoking', 'revoke_pending'].includes(grant.status)) return grant;
+    if (reason === 'expired' && vipTypeOf(grant) === 'permanent') return grant;
     if (grant.broadcasterId !== await broadcasterId()) throw problem('This saved VIP belongs to a different broadcaster. QwertBot will not remove a VIP from the connected channel.', 409);
     grant = await write('grant', grant.userId, { status: 'revoking', revokeReason: reason, lastError: '' }, guard);
     try {
@@ -454,8 +514,20 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
   async function revoke(userId) {
     return locked(async (guard) => {
       await ensureUserReady(userId, guard);
-      const grant = await store.get('grant', userId);
-      if (!grant?.managed || !['active', 'revoking', 'revoke_pending'].includes(grant.status)) throw problem('This VIP is not a temporary VIP managed by QwertBot. It will not be removed automatically.', 409);
+      const owner = await broadcasterId();
+      let grant = await store.get('grant', userId);
+      if (grant?.broadcasterId && grant.broadcasterId !== owner) throw problem('This saved VIP belongs to a different broadcaster.', 409);
+      if (!grant?.managed || !['active', 'permanent', 'revoking', 'revoke_pending'].includes(grant.status)) {
+        const live = await api.getVip(userId);
+        if (!live) throw problem('This viewer is not currently a VIP on Twitch.', 409);
+        // The moderator explicitly requested removal. Save that intent before
+        // touching an outside/legacy Permanent VIP; it never acquires an expiry.
+        grant = await write('grant', userId, { userId, broadcasterId: owner, username: live.user_login,
+          displayName: live.user_name, vipType: 'permanent', managed: true, status: 'revoking', expiresAt: null,
+          origin: grant?.status === 'permanent' ? 'qwertbot' : 'external',
+          revision: Number(grant?.revision || 0) + 1, manualRevokeRequestedAt: new Date(now()),
+          revokeReason: 'manual', availableAt: null, lastError: '' }, guard);
+      }
       const updated = await revokeGrant(grant, 'manual', guard);
       return { vip: updated, message: updated.status === 'revoke_pending' ? 'VIP removal is pending; QwertBot will retry.' : 'VIP removed.' };
     });
@@ -464,12 +536,144 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     return locked(async (guard) => {
       await ensureUserReady(userId, guard);
       const grant = await store.get('grant', userId);
-      if (!grant?.managed || grant.status !== 'active') throw problem('Only an active temporary VIP can be made permanent. A pending removal must be resolved first.', 409);
+      if (!grant?.managed || grant.status !== 'active' || vipTypeOf(grant) !== 'temporary') throw problem('Only an active Temporary VIP can be made permanent. A pending removal must be resolved first.', 409);
       if (grant.broadcasterId !== await broadcasterId()) throw problem('This saved VIP belongs to a different broadcaster.', 409);
       if (!await api.getVip(userId)) throw problem('This viewer is no longer a VIP on Twitch.', 409);
-      const saved = await write('grant', userId, { managed: false, status: 'permanent', expiresAt: null,
+      const saved = await write('grant', userId, { managed: true, vipType: 'permanent', origin: 'qwertbot', status: 'permanent', expiresAt: null,
         revision: Number(grant.revision || 0) + 1, lastError: '', availableAt: null }, guard);
-      return { vip: saved, message: 'VIP made permanent. QwertBot will no longer revoke it on a timer.' };
+      return { vip: saved, message: 'Permanent VIP saved. It has no automatic expiry and can still be revoked from this UI.' };
+    });
+  }
+  function uncertainAdd(op) {
+    return op && !op.applied && op.phase === 'dispatched' && op.mode === 'add' && ['review', 'granting'].includes(op.status);
+  }
+  function grantSnapshot(grant) {
+    return { grantRevision: Number(grant?.revision || 0), grantLastOperationId: grant?.lastOperationId || '',
+      grantBroadcasterId: grant?.broadcasterId || '', grantStatus: grant?.status || '',
+      grantManaged: Boolean(grant?.managed), grantVipType: grant ? vipTypeOf(grant) : '' };
+  }
+  function baselineMatches(op, grant) {
+    if (Number(grant?.revision || 0) !== Number(op.baseRevision || 0)) return false;
+    if (grant?.broadcasterId && grant.broadcasterId !== op.broadcasterId) return false;
+    if (Object.hasOwn(op, 'baseGrantLastOperationId') && (grant?.lastOperationId || '') !== op.baseGrantLastOperationId) return false;
+    return grant?.lastOperationId !== op.id;
+  }
+  async function recoveryEvidence(op) {
+    let ownerError;
+    try { if (await broadcasterId() !== op.broadcasterId) throw problem('The saved request belongs to a different broadcaster.', 409); }
+    catch (err) { ownerError = err; }
+    const results = ownerError ? [{ status: 'rejected', reason: ownerError }, { status: 'rejected', reason: ownerError }]
+      : await Promise.allSettled([api.getVip(op.userId), liveRedemption(op)]);
+    const grant = await store.get('grant', op.userId);
+    const evidence = { verificationId: randomUUID(), checkedAt: new Date(now()), stale: false,
+      vipStatus: 'unknown', redemptionStatus: 'UNKNOWN', vipError: '', redemptionError: '', confirmationEligible: false };
+    if (results[0].status === 'fulfilled') {
+      const vip = results[0].value;
+      if (vip && String(vip.user_id || '') !== op.userId) evidence.vipError = 'Twitch returned a different viewer. Current VIP status is unknown.';
+      else evidence.vipStatus = vip ? 'present' : 'absent';
+    } else evidence.vipError = messageOf(results[0].reason);
+    let current = null;
+    if (results[1].status === 'fulfilled') {
+      current = results[1].value;
+      const status = String(current.status || '').toUpperCase();
+      if (op.source === 'manual') evidence.redemptionStatus = 'NOT_APPLICABLE';
+      else if (['UNFULFILLED', 'FULFILLED', 'CANCELED'].includes(status)) evidence.redemptionStatus = status;
+      else evidence.redemptionError = 'Twitch returned an unknown redemption status.';
+    } else evidence.redemptionError = messageOf(results[1].reason);
+    evidence.confirmationEligible = Boolean(uncertainAdd(op) && evidence.vipStatus === 'present' &&
+      ['UNFULFILLED', 'NOT_APPLICABLE'].includes(evidence.redemptionStatus) && baselineMatches(op, grant));
+    return { evidence, grant, current, guard: { phase: op.phase || '', status: op.status, ...grantSnapshot(grant) } };
+  }
+  async function saveVerification(op, read, guard) {
+    const { evidence, grant } = read;
+    const patch = { recovery: evidence, recoveryGuard: read.guard,
+      ...(['UNFULFILLED', 'FULFILLED', 'CANCELED'].includes(evidence.redemptionStatus) ? { twitchStatus: evidence.redemptionStatus } : {}) };
+    // Observing a terminal request is enough to close an unapplied receipt, but
+    // never enough to claim ownership of a badge. This also releases its user
+    // lock so a moderator can explicitly manage any remaining Permanent VIP.
+    const replacedAppliedGrant = Boolean(op.applied && grant && grant.lastOperationId !== op.id && grant.lastOperationId !== `${op.id}:rollback`);
+    if ((!op.applied && (op.phase !== 'confirmed' || !baselineMatches(op, grant)) || replacedAppliedGrant) &&
+      grant?.lastOperationId !== op.id &&
+      ['CANCELED', 'FULFILLED'].includes(evidence.redemptionStatus)) {
+      patch.status = evidence.redemptionStatus === 'CANCELED' ? 'canceled' : op.applied ? 'fulfilled' : 'external_fulfilled';
+      patch.availableAt = null;
+      patch.completedAt = new Date(now());
+      patch.lastError = evidence.redemptionStatus === 'CANCELED'
+        ? 'Twitch already canceled this request and returned its points. Any unconfirmed VIP was left unchanged.'
+        : 'Twitch already fulfilled this request. QwertBot has not confirmed who assigned any existing VIP, and the points can no longer be refunded through the queue.';
+      if (replacedAppliedGrant) patch.lastError = `Twitch already ${evidence.redemptionStatus === 'CANCELED' ? 'canceled this request and returned its points' : 'fulfilled this request'}. The current VIP belongs to another saved grant and was left unchanged.`;
+      patch.recoveryGuard = null;
+      patch.recovery = { ...evidence, verificationId: '', stale: true, confirmationEligible: false };
+    }
+    return opWrite(op, patch, guard);
+  }
+  async function verifyRedemption(id) {
+    return locked(async (guard) => {
+      let op = await store.get('redemption', id);
+      if (!op) throw problem('VIP operation was not found.', 404);
+      const read = await recoveryEvidence(op);
+      op = await saveVerification(op, read, guard);
+      const unknown = read.evidence.vipStatus === 'unknown' || read.evidence.redemptionStatus === 'UNKNOWN';
+      return { operation: operationView(op), message: unknown
+        ? 'Verification is incomplete. Unknown status is shown separately; no Twitch changes were made.'
+        : 'Current Twitch status verified. No Twitch changes were made.' };
+    });
+  }
+  async function confirmRedemption(id, input = {}, { actor = 'authenticated_webui' } = {}) {
+    if (input.confirmed !== true) throw problem('Explicitly confirm that this viewer’s current VIP belongs to this request.');
+    const verificationId = typeof input.verificationId === 'string' ? input.verificationId : '';
+    if (!/^[A-Za-z0-9_-]{16,128}$/.test(verificationId)) throw problem('Verify this request before confirming its VIP.');
+    return locked(async (guard) => {
+      let op = await store.get('redemption', id);
+      if (!op) throw problem('VIP operation was not found.', 404);
+      // Retried HTTP submissions after a successful confirmation cannot restart
+      // the timer, apply another extension, or take ownership a second time.
+      if (op.confirmation && (op.applied || op.phase === 'confirmed' || TERMINAL_STATES.includes(op.status))) {
+        if (!TERMINAL_STATES.includes(op.status) && op.status !== 'review') op = await processOperation(op, guard);
+        return { operation: operationView(op), message: 'This VIP confirmation was already recorded. Its entitlement was not applied again.' };
+      }
+      const evidence = op.recovery;
+      if (!uncertainAdd(op) || !evidence || evidence.verificationId !== verificationId || evidence.stale ||
+        now() - finiteTime(evidence.checkedAt) > VERIFICATION_MAX_AGE_MS ||
+        !evidence.confirmationEligible || evidence.vipStatus !== 'present' ||
+        !['UNFULFILLED', 'NOT_APPLICABLE'].includes(evidence.redemptionStatus)) {
+        throw problem('This request does not have a current eligible verification. Verify it again before confirming.', 409);
+      }
+      const grant = await store.get('grant', op.userId);
+      const expectedGuard = { phase: op.phase || '', status: op.status, ...grantSnapshot(grant) };
+      if (JSON.stringify(op.recoveryGuard) !== JSON.stringify(expectedGuard) || !baselineMatches(op, grant)) {
+        await opWrite(op, { recovery: { ...evidence, verificationId: '', stale: true, confirmationEligible: false }, recoveryGuard: null }, guard);
+        throw problem('The saved VIP changed after verification. This request cannot overwrite another grant. Verify and review it again.', 409);
+      }
+      // A verification token is evidence of the reviewed request, never a
+      // substitute for checking Twitch again immediately before adopting it.
+      const read = await recoveryEvidence(op);
+      if (!read.evidence.confirmationEligible) {
+        op = await saveVerification(op, read, guard);
+        const reason = read.evidence.vipStatus === 'absent'
+          ? 'The viewer is no longer a VIP. Retry the request if Twitch still shows it as unfulfilled.'
+          : read.evidence.vipStatus === 'unknown' || read.evidence.redemptionStatus === 'UNKNOWN'
+            ? 'Twitch status could not be confirmed. No VIP was adopted.'
+            : ['CANCELED', 'FULFILLED'].includes(read.evidence.redemptionStatus)
+              ? 'Twitch already resolved this request. No VIP was adopted.'
+              : 'The current VIP no longer matches the saved request. No VIP was adopted.';
+        throw problem(reason, 409);
+      }
+      const entitlement = normalizeEntitlement(op);
+      const confirmedAt = new Date(now());
+      op = await opWrite(op, { ...entitlement, status: 'granting', phase: 'confirmed', grantedAt: confirmedAt,
+        plannedExpiresAt: entitlement.vipType === 'permanent' ? null : new Date(now() + entitlement.durationSeconds * 1000),
+        confirmation: { actor: String(actor || 'authenticated_webui').slice(0, 100), confirmedAt, verificationId,
+          verificationCheckedAt: evidence.checkedAt, recheckedAt: read.evidence.checkedAt,
+          vipStatus: read.evidence.vipStatus, redemptionStatus: read.evidence.redemptionStatus,
+          statement: 'The moderator explicitly confirmed that the current VIP belongs to this request.' },
+        recovery: { ...read.evidence, verificationId: '', stale: true, confirmationEligible: false }, recoveryGuard: null,
+        availableAt: new Date(now()), lastError: '' }, guard);
+      op = await applyConfirmed(op, guard);
+      if (op.status === 'fulfill_pending') op = await settleFulfillment(op, read.current, guard);
+      return { operation: operationView(op), message: op.status === 'fulfilled' || op.status === 'done'
+        ? `${entitlement.vipType === 'permanent' ? 'Permanent' : 'Temporary'} VIP confirmed${op.source === 'manual' ? '.' : ' and redemption fulfilled.'}`
+        : 'VIP confirmation saved. Request settlement is still pending; check its status.' };
     });
   }
   async function retryRedemption(id) {
@@ -480,7 +684,11 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       if (op.status === 'review') {
         if (op.applied) throw problem('This operation already assigned VIP and needs manual review. Its duration will not be applied twice.', 409);
         if (op.phase === 'dispatched') {
-          if (await api.getVip(op.userId)) throw problem('This viewer is currently a VIP, and the earlier assignment was not confirmed. QwertBot will not take ownership of an existing VIP. Reject to refund points and leave the VIP untouched, or resolve it on Twitch first.', 409);
+          const read = await recoveryEvidence(op);
+          op = await saveVerification(op, read, guard);
+          if (TERMINAL_STATES.includes(op.status)) return { operation: operationView(op), message: 'Twitch already resolved this request. Its saved status was reconciled without changing any VIP.' };
+          if (read.evidence.vipStatus === 'unknown' || read.evidence.redemptionStatus === 'UNKNOWN') throw problem('Current Twitch status is unknown. Verify again before retrying; no VIP assignment was attempted.', 409);
+          if (read.evidence.vipStatus === 'present') throw problem('This viewer is currently a VIP, and the earlier assignment was not confirmed. Use Confirm & Fulfill only if that badge belongs to this request, or Reject to refund points and leave it unchanged.', 409);
           op = await opWrite(op, { phase: 'prepared', status: 'granting' }, guard);
         } else op = await opWrite(op, { status: 'pending' }, guard);
       }
@@ -534,27 +742,35 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     for (const row of remoteRewards) rewardMap.set(row.id, rewardView(rewards.find((saved) => saved.rewardId === row.id), row));
     const vipMap = new Map();
     for (const remote of remoteVips) vipMap.set(remote.user_id, { userId: remote.user_id, username: remote.user_login,
-      displayName: remote.user_name, managed: false, permanent: true, protected: true, status: 'permanent',
-      expiresAt: null, lastError: '', canExtend: false, canRevoke: false, canMakePermanent: false });
+      displayName: remote.user_name, managed: false, vipType: 'permanent', permanent: true, status: 'permanent',
+      origin: 'external', originDetail: 'No QwertBot grant record. No automatic expiry.',
+      expiresAt: null, lastError: '', canExtend: false, canRevoke: true, canMakePermanent: false });
     for (const row of grants) {
       if (!row.managed && row.status !== 'permanent') continue;
       if (authorization.broadcasterId && row.broadcasterId !== authorization.broadcasterId) {
-        errors.push('A saved VIP belongs to a different broadcaster and is protected from changes on this connection.');
+        errors.push('A saved VIP belongs to a different broadcaster and cannot be changed through this connection.');
         continue;
       }
       const live = vipMap.get(row.userId);
       if (!row.managed && !live && vipRead) continue;
       const missing = row.managed && vipRead && !live;
-      const active = row.managed && row.status === 'active' && !missing;
+      const vipType = vipTypeOf(row);
+      const active = row.managed && row.status === 'active' && vipType === 'temporary' && !missing;
       vipMap.set(row.userId, { userId: row.userId, username: live?.username || row.username, displayName: live?.displayName || row.displayName,
-        managed: row.managed, permanent: row.status === 'permanent', protected: !row.managed,
+        managed: row.managed, vipType, permanent: vipType === 'permanent', origin: row.origin || 'qwertbot',
+        originDetail: row.origin === 'external' ? 'Removal explicitly requested through QwertBot.'
+          : vipType === 'permanent' ? 'Permanent VIP saved by QwertBot. No automatic expiry.' : 'Temporary VIP managed by QwertBot.',
         status: missing ? 'missing' : row.status, expiresAt: row.expiresAt || null,
         lastError: missing ? 'This viewer is no longer a VIP on Twitch.' : row.lastError || '',
-        canExtend: active, canRevoke: row.managed, canMakePermanent: active });
+        canExtend: active, canRevoke: Boolean(row.managed || row.status === 'permanent'), canMakePermanent: active });
     }
     for (const row of history.filter((item) => item.status === 'review' && !item.applied)) {
       const vip = vipMap.get(row.userId);
-      if (vip && !vip.managed) { vip.status = 'review'; vip.lastError = row.lastError; }
+      if (vip && !vip.managed) {
+        vip.status = 'review'; vip.lastError = row.lastError; vip.origin = 'unconfirmed';
+        vip.originDetail = 'Current VIP; assignment needs review. No expiry is tracked yet.';
+        vip.canRevoke = false;
+      }
     }
     return { authorization, rewards: [...rewardMap.values()].sort((a, b) => a.title.localeCompare(b.title)),
       vips: [...vipMap.values()].sort((a, b) => (a.username || '').localeCompare(b.username || '')),
@@ -581,6 +797,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       for (const row of pending) { await guard(); await processOperation(row, guard); }
       const grants = await store.list('grant', { managed: true }, { limit: 5000 });
       for (const row of grants) {
+        if (vipTypeOf(row) === 'permanent' && !['revoking', 'revoke_pending'].includes(row.status)) continue;
         if (row.status === 'active' && finiteTime(row.expiresAt) > now()) continue;
         if (!['active', 'revoking', 'revoke_pending'].includes(row.status)) continue;
         if (row.availableAt && finiteTime(row.availableAt) > now()) continue;
@@ -616,7 +833,8 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
   async function stop() { quiesce(); await Promise.allSettled([...inFlight]); }
   function status() { return { running: started, pending: Boolean(maintenance), lastError, lastQueueScanAt: lastScanAt ? new Date(lastScanAt) : null }; }
   return { start, quiesce, stop, status, acceptRedemption, handleRedemption, getState, createReward, updateReward,
-    grant, extend, revoke, makePermanent, retryRedemption, rejectRedemption, runMaintenance };
+    grant, extend, revoke, makePermanent, verifyRedemption, confirmRedemption, retryRedemption, rejectRedemption, runMaintenance };
 }
 
-module.exports = { createTemporaryVipManager, normalizeDuration, normalizeReward, rewardBody, durationAtRedemption, DURATION_UNITS, MAX_DURATION_SECONDS };
+module.exports = { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, rewardBody, durationAtRedemption,
+  DURATION_UNITS, MAX_DURATION_SECONDS, VERIFICATION_MAX_AGE_MS };
