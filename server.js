@@ -15,6 +15,9 @@ const { createRateGate } = require('./services/reliability/rateGate');
 const { canFallbackToIrc, deliveryError } = require('./services/reliability/twitchDelivery');
 const { createTwitchConnectionController } = require('./services/twitchConnectionController');
 const { createYouTubeManager } = require('./services/youtubeManager');
+const { createTemporaryVipManager } = require('./services/temporaryVips');
+const { createTwitchVipApi } = require('./services/twitchVipApi');
+const { getStoredBroadcasterAuth } = require('./services/twitchBroadcasterAuth');
 const { configureSharedRateGate, cancelAllGeminiRequests, getGeminiClientStatus, HARD_MAX_REQUESTS_PER_MINUTE } = require('./services/geminiClient');
 const { stopTemporaryPinTimer } = require('./services/twitchChat');
 const { createModSessionManager } = require('./middleware/modSession');
@@ -61,6 +64,7 @@ const { registerNativeCommandRoutes } = require('./routes/nativeCommands');
 const { registerReliabilityRoutes } = require('./routes/reliability');
 const { registerYouTubeAuthRoutes } = require('./routes/youtubeAuth');
 const { registerYouTubeRoutes } = require('./routes/youtube');
+const { registerVipRoutes } = require('./routes/vips');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -78,10 +82,12 @@ const TWITCH_BROADCASTER_SCOPES = [
   'channel:read:polls',
   'channel:read:predictions',
   'channel:read:redemptions',
+  'channel:manage:redemptions',
   'channel:read:goals',
   'channel:read:ads',
   'moderator:read:shoutouts',
   'channel:read:vips',
+  'channel:manage:vips',
   'channel:read:charity'
 ];
 const OAUTH_STATE_LIFETIME = 10 * 60 * 1000;
@@ -124,6 +130,19 @@ let clipCommandManager = null;
 let botPersonalityManager = null;
 let twitchMessageHandler = null;
 let youtubeManager = null;
+
+// VIPs and Channel Points are broadcaster actions, never bot-account actions.
+// Reject an old stored grant if the configured channel has since changed.
+async function getVipBroadcasterId() {
+  const auth = await getStoredBroadcasterAuth();
+  return String(auth?.username || '').toLowerCase() === channelName
+    ? String(auth?.twitchUserId || '') : '';
+}
+const vipManager = channelName ? createTemporaryVipManager({
+  channelName,
+  getBroadcasterId: getVipBroadcasterId,
+  api: createTwitchVipApi({ getBroadcasterId: getVipBroadcasterId })
+}) : null;
 
 const twitchConnection = createTwitchConnectionController({
   channelName,
@@ -339,7 +358,8 @@ eventSubInbox = registerEventSubRoutes(app, {
   channelName,
   getRecapManager: () => recapManager,
   getEventSubReactionManager: () => eventSubReactionManager,
-  getPersistentPinManager: () => persistentPinManager
+  getPersistentPinManager: () => persistentPinManager,
+  getVipManager: () => vipManager
 });
 
 registerDashboardRoutes(app, {
@@ -459,6 +479,12 @@ registerYouTubeRoutes(app, {
   getAdvancedFilterManager: () => advancedFilterManager
 });
 
+registerVipRoutes(app, {
+  requireModSession,
+  getDatabaseConnected: () => isDatabaseConnected(),
+  getVipManager: () => vipManager
+});
+
 registerChatRoutes(app, {
   requireModSession,
   channelName,
@@ -506,6 +532,9 @@ async function reconcileRecovery() {
 }
 
 async function activateBot() {
+  // This worker deliberately runs while Twitch is offline too. It restores
+  // persisted expiry/refund work before the ordinary live-stream automations.
+  await vipManager?.start();
   await automationSpacingManager.initialize();
   await advancedFilterManager.initialize();
   await persistentPinManager.initialize();
@@ -611,12 +640,13 @@ runtime = createRuntime({ key: `bot:${channelName}:${botUsername}`, connect: con
   maintenance: maintainBot,
   quiesce: () => {
     twitchConnection.quiesce(); clearInterval(retentionTimer);
+    vipManager?.quiesce();
     recapManager?.quiesce(); chatTimerManager?.quiesce(); persistentPinManager?.quiesce();
     void youtubeManager?.quiesce?.();
     eventSubInbox?.quiesce(); discordBotService?.stopPresence?.(); stopTemporaryPinTimer(); cancelAllGeminiRequests();
   },
   flush: async ({ persist }) => {
-    const work = [eventSubInbox?.stop(), youtubeManager?.shutdown?.()];
+    const work = [eventSubInbox?.stop(), youtubeManager?.shutdown?.(), vipManager?.stop()];
     if (persist) { work.push(recapManager?.shutdown({ persist: true }), chatTimerManager?.shutdown()); }
     const results = await Promise.allSettled(work);
     for (const result of results) if (result.status === 'rejected') console.error('[Shutdown] Durable flush failed:', result.reason?.message);

@@ -80,6 +80,7 @@ function getSubscriptionDefinitions(broadcasterUserId) {
     { type: 'channel.prediction.lock', version: '1', condition: broadcaster, anyScopes: ['channel:read:predictions', 'channel:manage:predictions'], optional: true },
     { type: 'channel.prediction.end', version: '1', condition: broadcaster, anyScopes: ['channel:read:predictions', 'channel:manage:predictions'], optional: true },
     { type: 'channel.channel_points_custom_reward_redemption.add', version: '1', condition: broadcaster, anyScopes: ['channel:read:redemptions', 'channel:manage:redemptions'], optional: true },
+    { type: 'channel.channel_points_custom_reward_redemption.update', version: '1', condition: broadcaster, anyScopes: ['channel:read:redemptions', 'channel:manage:redemptions'], optional: true },
     { type: 'channel.channel_points_automatic_reward_redemption.add', version: '2', condition: broadcaster, anyScopes: ['channel:read:redemptions', 'channel:manage:redemptions'], optional: true },
     { type: 'channel.goal.begin', version: '1', condition: broadcaster, anyScopes: ['channel:read:goals'], optional: true },
     { type: 'channel.goal.progress', version: '1', condition: broadcaster, anyScopes: ['channel:read:goals'], optional: true },

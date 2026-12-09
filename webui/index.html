@@ -8,7 +8,6 @@
 </head>
 <body>
 <div id="login" class="mod-login" role="dialog" aria-modal="true" aria-labelledby="modLoginTitle">
-  <button id="closeLoginBtn" class="login-close" type="button" aria-label="Close login">×</button>
   <h3 id="modLoginTitle">Mod Login</h3>
   <input id="password" type="password" placeholder="Password..." autocomplete="current-password">
   <button id="loginBtn" type="button">Mod Login</button>
@@ -19,8 +18,6 @@
   <div class="dashboard-header">
     <h2>GeneralQwert's Bot</h2>
     <div class="dashboard-session-actions">
-      <span id="readonlyBadge" class="readonly-badge" hidden>Read-only</span>
-      <button id="openLoginBtn" class="secondary" type="button" hidden>Mod Login</button>
       <button id="logoutBtn" class="secondary" type="button" hidden>Logout</button>
     </div>
   </div>
@@ -34,48 +31,61 @@
     <div class="section-nav platform-nav" role="tablist" aria-label="Bot platform sections">
       <button id="twitchTab" class="secondary" type="button">Twitch</button>
       <button id="youtubeTab" class="secondary" type="button">YouTube</button>
+      <button id="generalTab" class="secondary" type="button">General Settings</button>
       <button id="diagnosticsTab" class="secondary" type="button">Diagnostics</button>
     </div>
-    <div id="twitchSubNav" class="subsection-nav platform-subnav" role="tablist" aria-label="Twitch sections" hidden>
+    <div id="twitchSubNav" class="subsection-nav platform-subnav twitch-platform-subnav" role="tablist" aria-label="Twitch sections" hidden>
       <button id="customCommandsTab" class="secondary" type="button">Commands &amp; Automation</button>
       <button id="messagingTab" class="secondary" type="button">AI Recap</button>
       <button id="loreTab" class="secondary" type="button">Memory Management</button>
-      <button id="oauthTab" class="secondary" type="button">OAuth Management</button>
+      <button id="vipTab" class="secondary" type="button">VIP Manager</button>
     </div>
-    <div id="youtubeSubNav" class="subsection-nav platform-subnav" role="tablist" aria-label="YouTube sections" hidden>
+    <div id="youtubeSubNav" class="subsection-nav platform-subnav youtube-platform-subnav" role="tablist" aria-label="YouTube sections" hidden>
       <button id="youtubeAutomationTab" class="secondary" type="button">Commands &amp; Automation</button>
-      <button id="youtubeOauthTab" class="secondary" type="button">OAuth Management</button>
+    </div>
+    <div id="diagnosticsSubNav" class="subsection-nav platform-subnav" role="tablist" aria-label="Diagnostics sections" hidden>
+      <button id="diagnosticsHealthTab" class="secondary" type="button">Health</button>
+      <button id="oauthTab" class="secondary" type="button">Twitch OAuth</button>
+      <button id="youtubeOauthTab" class="secondary" type="button">YouTube OAuth</button>
     </div>
 
     <div id="messagingPanel" class="section-panel">
       <div class="section-intro">
         <h3>AI Recap</h3>
-        <div class="detail">Manage hourly recaps, testing, chat messages, and prompts.</div>
       </div>
 
       <div id="recapControls" class="recap-control-card">
         <div class="recap-card-heading">
           <div>
             <div class="recap-card-title">Recap Control</div>
-            <div class="detail">Operational controls for the current stream's hourly recap session.</div>
           </div>
         </div>
         <div class="recap-status-grid">
           <div class="recap-status-item"><div class="label">Current State</div><div id="recapState" class="value warn">Checking...</div></div>
-          <div class="recap-status-item"><div class="label">Logging</div><div id="recapLogging" class="value warn">Checking...</div></div>
+          <div class="recap-status-item"><div class="label">Collection</div><div id="recapLogging" class="value warn">Checking...</div></div>
           <div class="recap-status-item"><div class="label">Next Recap</div><div id="recapNext" class="value">—</div></div>
           <div class="recap-status-item"><div class="label">Current Window</div><div id="recapWindow" class="value">—</div></div>
         </div>
         <div class="recap-control-actions">
-          <button id="resumeBtn" type="button">Resume Recaps</button>
-          <button id="pauseBtn" class="danger" type="button">Pause Recaps</button>
+          <button id="resumeBtn" type="button" title="Enable automatic recap generation and chat/event collection.">Resume Recaps</button>
+          <button id="pauseBtn" class="secondary" type="button" title="Pause automatic recap generation while continuing to collect chat and Twitch events.">Pause Generation</button>
+          <button id="stopRecapSystemBtn" class="danger" type="button" title="Freeze the recap subsystem: pause generation and collection, cancel active recap work, and preserve the current window.">Stop Recap System</button>
+          <button id="clearRecapWindowBtn" class="danger" type="button" title="Permanently clear messages and Twitch events from the current recap window without otherwise changing the selected recap mode.">Clear Current Window</button>
           <div id="recapMsg" class="detail"></div>
+          <div id="recapReliabilityNotice" class="detail warn" role="status"></div>
         </div>
       </div>
 
       <div class="recap-utility-card">
+        <div class="recap-card-title">Reliability &amp; Recovery</div>
+        <p class="detail">When Twitch or Discord may have received an action but confirmation was lost, QwertBot holds it to prevent duplicates. Check the destination before allowing a retry, or dismiss it to abandon the remaining actions. Stale session actions expire at stream end; dismissed/expired records are retained for deduplication, not sent later.</p>
+        <button id="refreshReliabilityBtn" class="secondary" type="button">Refresh Recovery Queue</button>
+        <div id="reliabilityReviewMessage" class="detail" role="status"></div>
+        <div id="reliabilityReviewList" aria-live="polite">Checking recovery status...</div>
+      </div>
+
+      <div class="recap-utility-card">
         <div class="recap-card-title">Recap Testing</div>
-        <div class="detail">Generate a test using the current recap window without waiting for the next automatic send.</div>
         <button id="storedBtn" class="secondary" type="button">Test Current Recap Window</button>
         <div class="utility-output-label">Result</div>
         <div id="testResult"></div>
@@ -83,7 +93,6 @@
 
       <div class="recap-utility-card">
         <div class="recap-card-title">Send Message to Twitch</div>
-        <div class="detail">Send a manual message directly through the bot's Twitch chat connection.</div>
         <input id="chatMessage" placeholder="Message">
         <button id="sendBtn" type="button">Send to Chat</button>
         <div id="chatMsg" class="detail"></div>
@@ -119,8 +128,8 @@
       <div id="automationSpacingCard" class="custom-global-cooldown-card automation-spacing-card" hidden>
         <div class="custom-global-cooldown-copy">
           <strong id="automationSpacingTitle">Automation Spacing</strong>
-          <div id="automationSpacingDetail" class="detail">Minimum gap between automated recaps, timers, and EventSub reactions. Chat commands are unaffected.</div>
-          <div id="automationReactionTimingDetail" class="detail" hidden>Recaps and timers stay paused during a reaction sequence. Post-Reaction Hold can extend the quiet period afterward.</div>
+          <div id="automationSpacingDetail" class="detail">Minimum gap between recaps, timers, and reactions. Chat commands are unaffected.</div>
+          <div id="automationReactionTimingDetail" class="detail" hidden>Recaps and timers pause during reactions; post-hold extends the pause.</div>
         </div>
         <div class="custom-global-cooldown-control">
           <div class="custom-global-cooldown-input-row">
@@ -162,12 +171,10 @@
           <button id="refreshCustomCommandsBtn" class="secondary" type="button">Refresh</button>
         </div>
       </div>
-      <div class="detail">Create bot-native chat commands and inline phrase triggers.</div>
-
       <div class="custom-global-cooldown-card">
         <div class="custom-global-cooldown-copy">
           <strong>Global Cooldown</strong>
-          <div class="detail">Minimum spacing between any two SqwertArmyBot custom-command messages. Commands attempted during this window are silently ignored.</div>
+          <div class="detail">Minimum gap between custom-command messages; triggers during the gap are ignored.</div>
         </div>
         <div class="custom-global-cooldown-control">
           <div class="custom-global-cooldown-input-row">
@@ -210,7 +217,9 @@
         <div class="custom-editor-block">
           <label class="prompt-label" for="customCommandName">Name</label>
           <input id="customCommandName" type="text" maxlength="80" placeholder="Example: Hydrate">
-          <div class="detail">A friendly name for this command group. It does not trigger chat by itself; the triggers below do.</div>
+          <label class="prompt-label" for="customCommandPublicDescription">Public Description <span class="detail">(optional)</span></label>
+          <textarea id="customCommandPublicDescription" rows="3" maxlength="300" placeholder="Shown on the public commands page."></textarea>
+          <div id="customCommandPublicDescriptionCount" class="detail">0/300 characters</div>
         </div>
 
         <div class="custom-editor-block">
@@ -218,7 +227,7 @@
             <strong>Triggers</strong>
             <button id="addCustomTriggerBtn" class="secondary" type="button">Add Trigger</button>
           </div>
-          <div id="customTriggerHelp" class="detail">Add one or more command or inline-phrase triggers. All triggers share the same command settings.</div>
+          <div id="customTriggerHelp" class="detail">0/25 triggers</div>
           <div id="customCommandTriggers" class="custom-trigger-list"></div>
           <div id="customTriggerMsg" class="detail custom-field-message"></div>
         </div>
@@ -253,7 +262,7 @@
           <div id="customCooldownResponseWrap" class="custom-optional-panel" hidden>
             <label class="prompt-label" for="customCooldownResponse">Cooldown Message</label>
             <textarea id="customCooldownResponse" class="custom-cooldown-response" maxlength="500" placeholder="Example: Easy there $(user) — this command is still on cooldown."></textarea>
-            <div class="custom-inline-footer"><span id="customCooldownResponseCount" class="detail">0/500</span><span class="detail">Sent when this command is triggered during cooldown. Variables are supported.</span></div>
+            <div class="custom-inline-footer"><span id="customCooldownResponseCount" class="detail">0/500</span></div>
           </div>
         </div>
 
@@ -282,7 +291,7 @@
               </select>
             </div>
           </div>
-          <div id="customSendAsHelp" class="detail">Chat Message sends a normal bot message.</div>
+          <div id="customSendAsHelp" class="detail"></div>
           <div class="custom-response-mode-wrap">
             <label class="prompt-label" for="customResponseMode">Mode</label>
             <select id="customResponseMode">
@@ -291,14 +300,14 @@
               <option value="ifelse">If / Else (first word after trigger)</option>
               <option value="all">All Responses (In Order)</option>
             </select>
-            <div id="customResponseModeHelp" class="detail">Equal Odds randomly chooses between all responses.</div>
+            <div id="customResponseModeHelp" class="detail"></div>
             <div id="customInterResponseDelayWrap" class="command-sequence-delay" hidden>
               <label class="prompt-label" for="customInterResponseDelay">Delay between responses (seconds)</label>
               <input id="customInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
               <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
             </div>
             <label id="customAvoidImmediateRepeatWrap" class="inline-check" hidden><input id="customAvoidImmediateRepeat" type="checkbox"> Skip the last response used</label>
-            <div id="customAvoidImmediateRepeatHelp" class="detail" hidden>When 2+ Equal Odds responses exist, the next trigger will never immediately repeat the response used last time.</div>
+            <div id="customAvoidImmediateRepeatHelp" class="detail" hidden></div>
           </div>
           <div id="customResponseHelp" class="detail"></div>
           <div id="customCommandResponses"></div>
@@ -331,7 +340,6 @@
           <div class="custom-counter-body">
             <label class="prompt-label" for="customCounterValue">Value</label>
             <input id="customCounterValue" type="number" min="0" step="1" inputmode="numeric" autocomplete="off">
-            <div class="detail">Enter any whole number greater than or equal to 0.</div>
             <div id="customCounterMsg" class="detail custom-field-message" aria-live="polite"></div>
           </div>
           <div class="modal-actions custom-counter-actions">
@@ -360,176 +368,7 @@
           </div>
         </dialog>
 
-      <div id="timersView" class="subsection-view">
-        <div class="custom-command-header">
-          <h3>Timers</h3>
-          <div class="custom-command-list-controls">
-            <label class="list-search-wrap" for="timerSearch">
-              <span class="sr-only">Search timers</span>
-              <input id="timerSearch" class="list-search-input" type="search" placeholder="Search timers..." autocomplete="off" aria-label="Search timers">
-            </label>
-            <label class="custom-command-sort-label" for="timerSort">Sort
-              <select id="timerSort" aria-label="Sort timers">
-                <option value="created_asc">Date added — oldest first</option>
-                <option value="created_desc">Date added — newest first</option>
-                <option value="name_asc">Name — A to Z</option>
-                <option value="name_desc">Name — Z to A</option>
-                <option value="interval_asc">Interval — shortest first</option>
-                <option value="interval_desc">Interval — longest first</option>
-              </select>
-            </label>
-            <button id="refreshTimersBtn" class="secondary" type="button">Refresh</button>
-          </div>
-        </div>
-        <div class="detail">Background chat messages that run only while Qwert is live.</div>
-
-        <div class="custom-editor-block timer-global-settings">
-          <div class="custom-response-heading">
-            <strong>Timer Settings</strong>
-            <button id="saveTimerSettingsBtn" class="secondary" type="button">Save Settings</button>
-          </div>
-          <div class="timer-settings-grid">
-            <div>
-              <label class="prompt-label" for="timerGlobalStartDelay">Start Delay</label>
-              <div class="duration-field"><input id="timerGlobalStartDelay" type="number" min="0" max="86400" step="1" value="0"><span class="duration-unit">seconds</span></div>
-              <div class="detail">Earliest point in the stream when this timer may run.</div>
-            </div>
-          </div>
-          <div id="timerSettingsMsg" class="detail custom-field-message"></div>
-        </div>
-
-        <div id="timersMsg" class="detail"></div>
-        <div id="timerList" class="custom-command-list"></div>
-        <div id="timerPagination" class="list-pagination" aria-label="Timer pagination">
-          <label class="list-page-size">Show
-            <select id="timerPageSize" aria-label="Timers per page">
-              <option value="10">10</option>
-              <option value="25">25</option>
-              <option value="50">50</option>
-            </select>
-          </label>
-          <div id="timerPageLabel" class="list-page-label">Page 1 of 1</div>
-          <div class="list-page-buttons">
-            <button id="timerPrevPage" class="secondary" type="button" aria-label="Previous timer page">←</button>
-            <button id="timerNextPage" class="secondary" type="button" aria-label="Next timer page">→</button>
-          </div>
-        </div>
-        <div class="custom-command-add-row">
-          <button id="addTimerBtn" type="button">Add Timer</button>
-        </div>
-
-        <dialog id="timerEditor" class="custom-command-editor entity-editor-dialog">
-          <div class="custom-editor-header">
-            <h3 id="timerEditorTitle">Add Timer</h3>
-            <div class="custom-editor-header-actions">
-              <label class="inline-check custom-enabled-check"><input id="timerEnabled" type="checkbox" checked> Enabled</label>
-              <button id="closeTimerEditorBtn" class="secondary" type="button">Close</button>
-            </div>
-          </div>
-
-          <div class="custom-editor-block">
-            <label class="prompt-label" for="timerName">Name</label>
-            <input id="timerName" type="text" maxlength="80" placeholder="Example: Discord Reminder">
-            <div class="detail">A friendly dashboard name. It is never included in the Twitch message.</div>
-          </div>
-
-          <div class="custom-editor-block">
-            <strong class="custom-block-title">Schedule</strong>
-            <div class="timer-settings-grid">
-              <div>
-                <label class="prompt-label" for="timerInterval">Interval</label>
-                <div class="duration-field"><input id="timerInterval" type="number" min="30" max="86400" step="1" value="900"><span class="duration-unit">seconds</span></div>
-              </div>
-              <div>
-                <label class="prompt-label" for="timerStartDelay">Start Delay (optional)</label>
-                <div class="duration-field"><input id="timerStartDelay" type="number" min="0" max="86400" step="1" placeholder="Global"><span class="duration-unit">seconds</span></div>
-              </div>
-              <div>
-                <label class="prompt-label" for="timerJitter">Jitter (±)</label>
-                <div class="duration-field"><input id="timerJitter" type="number" min="0" max="86400" step="1" value="0"><span class="duration-unit">seconds</span></div>
-              </div>
-              <div>
-                <label class="prompt-label" for="timerPriority">Priority</label>
-                <select id="timerPriority">
-                  <option value="high">High</option>
-                  <option value="normal" selected>Normal</option>
-                  <option value="low">Low</option>
-                </select>
-              </div>
-            </div>
-            <div class="detail">A per-timer start delay is optional, but if set it cannot be lower than the global stream-start delay. Jitter is recalculated after each successful firing.</div>
-            <div id="timerScheduleMsg" class="detail custom-field-message"></div>
-          </div>
-
-          <div class="custom-editor-block">
-            <strong class="custom-block-title">Activity</strong>
-            <div class="timer-settings-grid">
-              <div>
-                <label class="prompt-label" for="timerMinimumMessages">Min Messages</label>
-                <input id="timerMinimumMessages" type="number" min="0" max="100000" step="1" value="0">
-                <div class="detail">0 disables this requirement. Count resets after a successful scheduled/manual firing.</div>
-              </div>
-              <div>
-                <label class="prompt-label" for="timerMinimumViewers">Min Viewers</label>
-                <input id="timerMinimumViewers" type="number" min="0" max="1000000" step="1" value="0">
-                <div class="detail">0 disables this requirement. Uses Twitch's current stream viewer count.</div>
-              </div>
-            </div>
-            <div id="timerActivityMsg" class="detail custom-field-message"></div>
-          </div>
-
-          <div class="custom-editor-block">
-            <div class="custom-response-heading">
-              <strong>Actions</strong>
-            </div>
-            <div class="custom-response-mode-wrap">
-              <label class="prompt-label" for="timerResponseMode">Mode</label>
-              <select id="timerResponseMode">
-                <option value="equal">Equal Odds</option>
-                <option value="weighted">Specified Weight</option>
-              </select>
-              <div id="timerResponseModeHelp" class="detail">Equal Odds randomly chooses between all actions.</div>
-              <label id="timerAvoidImmediateRepeatWrap" class="inline-check" hidden><input id="timerAvoidImmediateRepeat" type="checkbox"> Skip the last action used</label>
-              <div id="timerAvoidImmediateRepeatHelp" class="detail" hidden>When 2+ Equal Odds actions exist, the next firing will never immediately repeat the action used last time.</div>
-            </div>
-            <div id="timerResponses"></div>
-            <div class="custom-response-bottom-actions">
-              <button id="showTimerVariablesBtn" class="secondary" type="button">Variables</button>
-              <button id="addTimerResponseBtn" class="secondary" type="button">Add Action</button>
-            </div>
-            <div id="timerResponseMsg" class="detail custom-field-message"></div>
-          </div>
-
-  
-
-          <div class="custom-editor-actions">
-            <button id="saveTimerBtn" type="button">Save Timer</button>
-            <button id="cancelTimerBtn" class="secondary" type="button">Cancel</button>
-          </div>
-          <div id="timerEditorMsg" class="detail"></div>
-        </dialog>
-
-        <dialog id="timerVariablesDialog" class="custom-variables-dialog">
-            <div class="custom-dialog-header">
-              <h3>Available Timer Variables</h3>
-              <button id="closeTimerVariablesBtn" class="secondary" type="button" aria-label="Close timer variables">Close</button>
-            </div>
-            <div class="custom-variable-help-body">
-              <div class="custom-variable-row"><code>$(random MIN MAX [DEC])</code><div class="detail">Random number from MIN through MAX, inclusive. Optional DEC sets 0–5 decimal places; omitted DEC keeps whole-integer behavior.</div></div>
-              <div class="custom-variable-row"><code>$(randomuser)</code><div class="detail">Random current Twitch chatter, excluding the bot and known utility bots.</div></div>
-              <div class="custom-variable-note detail">Timer actions have no triggering viewer/query/counter, so command-only variables such as <code>$(user)</code>, <code>$(query)</code>, <code>$(count)</code>, and <code>$(counter)</code> are unavailable.</div>
-            </div>
-          </dialog>
-
-        <dialog id="timerPreviewDialog" class="custom-variables-dialog">
-          <div class="custom-dialog-header">
-            <h3>Timer Preview</h3>
-            <button id="closeTimerPreviewBtn" class="secondary" type="button">Close</button>
-          </div>
-          <div id="timerPreviewBody" class="custom-variable-help-body"></div>
-        </dialog>
-      </div>
-
+      <div id="timersView" class="subsection-view"></div>
 
       <div id="eventReactionsView" class="subsection-view">
         <div class="custom-command-header">
@@ -551,7 +390,6 @@
             <button id="refreshEventReactionsBtn" class="secondary" type="button">Refresh</button>
           </div>
         </div>
-        <div class="detail">Run ordered bot actions when Twitch EventSub events happen. Reactions can temporarily hold hourly recaps and scheduled timers so important moments are not interrupted.</div>
 
 
         <div id="discordBotStatus" class="detail"></div>
@@ -575,22 +413,34 @@
           <button id="addEventReactionBtn" type="button">Add EventSub Reaction</button>
         </div>
 
-        <dialog id="persistentPinEditor" class="custom-command-editor entity-editor-dialog event-reaction-dialog">
+        <dialog id="persistentPinEditor" class="custom-command-editor entity-editor-dialog event-reaction-dialog persistent-banner-editor-dialog">
           <div class="custom-editor-header">
-            <h3>Edit Persistent Stream Pin</h3>
+            <h3>Edit Rotating Pinned Banners</h3>
             <div class="custom-editor-header-actions">
               <label class="inline-check custom-enabled-check"><input id="persistentPinEnabled" type="checkbox"> Enabled</label>
               <button id="closePersistentPinEditorBtn" class="secondary" type="button">Close</button>
             </div>
           </div>
-          <div class="custom-editor-block persistent-pin-editor-grid">
-            <label>Pinned Message
-              <textarea id="persistentPinMessageInput" rows="3" maxlength="500" placeholder="Message to post and keep as the default stream pin"></textarea>
+          <div class="custom-editor-block persistent-banner-settings-grid">
+            <label>Global Banner Duration
+              <div class="duration-field"><input id="persistentPinRotation" type="number" min="30" max="1800" step="1" value="180"><span class="duration-unit">seconds</span></div>
             </label>
-            <label>Post-Pin Hold
+            <label>Post-Start Hold
               <div class="duration-field"><input id="persistentPinStartupHold" type="number" min="0" max="3600" step="1" value="10"><span class="duration-unit">seconds</span></div>
             </label>
           </div>
+          <div class="persistent-banner-list-heading">
+            <div>
+              <strong>Banners</strong>
+              <div class="detail">Banners rotate from top to bottom. Disable an individual banner to skip it without deleting its text.</div>
+            </div>
+            <div id="persistentPinBannerCount" class="detail"></div>
+          </div>
+          <div id="persistentPinBannerList" class="persistent-banner-list"></div>
+          <div class="custom-response-bottom-actions persistent-banner-add-row">
+            <button id="addPersistentPinBannerBtn" class="secondary" type="button">Add Banner</button>
+          </div>
+          <div class="detail persistent-banner-behavior-note">Each banner can optionally use a reusable Advanced Filter from General Settings. Ineligible banners are skipped automatically. With exactly one eligible enabled banner, duration settings are ignored and that banner stays pinned indefinitely. With 2+ eligible enabled banners, a banner-specific duration is optional and can only extend that banner; blank values, or values at/below the global duration, use the global duration. A recap may temporarily replace the active banner; recap display time is deducted from that banner's remaining slot. Manual or other pins are never automatically replaced by the rotation.</div>
           <div class="custom-editor-actions">
             <button id="savePersistentPinBtn" type="button">Save</button>
             <button id="cancelPersistentPinBtn" class="secondary" type="button">Cancel</button>
@@ -661,7 +511,7 @@
             <div class="custom-variable-row"><code>$(choices)</code><div class="detail">Poll choices or prediction outcomes joined with <code>/</code>.</div></div>
             <div class="custom-variable-row"><code>$(votes)</code><div class="detail">Total poll votes when supplied.</div></div>
             <div class="custom-variable-row"><code>$(points)</code><div class="detail">Total Channel Points in a prediction when supplied.</div></div>
-            <div class="custom-variable-row"><code>$(winner)</code><div class="detail">Winning prediction outcome when the prediction has resolved.</div></div>
+            <div class="custom-variable-row"><code>$(winner)</code><div class="detail">Winning poll choice on Poll End, or winning prediction outcome on Prediction End. Exact poll ties return the tied choices joined with <code>/</code>.</div></div>
             <div class="custom-variable-row"><code>$(reward)</code><div class="detail">Channel Points reward title/type.</div></div>
             <div class="custom-variable-row"><code>$(input)</code><div class="detail">Viewer-entered/message text attached to a Channel Points redemption.</div></div>
             <div class="custom-variable-row"><code>$(current)</code><div class="detail">Current Twitch goal amount.</div></div>
@@ -673,12 +523,10 @@
             <div class="custom-variable-row"><code>$(streamtitle)</code><div class="detail">Current live broadcast title. Resolves to <code>Stream is offline</code> when the channel is not live.</div></div>
             <div class="custom-variable-row"><code>$(streamcategory)</code><div class="detail">Current live broadcast category. Resolves to <code>No active category</code> when the channel is not live.</div></div>
             <div class="custom-variable-row"><code>$(streamgame)</code><div class="detail">Alias of <code>$(streamcategory)</code>. Always resolves to the same current-broadcast category and uses the same offline/missing-metadata placeholders.</div></div>
-            <div class="custom-variable-row"><code>$(url)</code><div class="detail">Direct Twitch channel URL, such as <code>https://twitch.tv/generalqwert</code>.</div></div>
-            <div class="custom-variable-row"><code>$(thumbnail)</code><div class="detail">Live Twitch preview image URL. Useful as a Discord embed Large Image URL.</div></div>
-            <div class="custom-variable-row"><code>$(categoryimage)</code><div class="detail">Current live Twitch category box-art image URL. Useful as a Discord embed Thumbnail URL.</div></div>
-            <div class="custom-variable-row"><code>$(gameimage)</code><div class="detail">Alias of <code>$(categoryimage)</code>. Resolves to the same current category box-art URL.</div></div>
+            <div class="custom-variable-row"><code>$(url)</code><div class="detail">Direct Twitch channel URL.</div></div>
+            <div class="custom-variable-row"><code>$(thumbnail)</code><div class="detail">Live Twitch preview image URL.</div></div>
             <div class="custom-variable-row"><code>$(started)</code><div class="detail">Current stream start timestamp when available.</div></div>
-            <div class="custom-variable-note detail">Variables are available in Chat Message, Twitch Announcement, Run Custom Command, Discord Notification values, and Discord embed fields. Use <code>$(title)</code> only for an EventSub event title/name, <code>$(streamtitle)</code> for the current broadcast title, and <code>$(streamcategory)</code> or <code>$(streamgame)</code> for the current broadcast category. Use <code>$(categoryimage)</code> or its alias <code>$(gameimage)</code> for the current category's Twitch box art. EventSub <code>$(game)</code> is retired and no longer returns the stream category.</div><div class="custom-variable-note detail">Discord delivery: authenticated bot channel is primary when configured; a saved webhook is used only as fallback after a definitely-not-sent bot failure. Ambiguous bot sends are never duplicated through the webhook. Mentions: type <code>@everyone</code> or <code>@here</code> directly and choose a mention mode that allows them. For a role, use Discord mention syntax <code>&lt;@&amp;ROLE_ID&gt;</code> and allow role pings. Test Delivery always suppresses mentions.</div>
+            <div class="custom-variable-note detail">Variables are available in Chat Message, Twitch Announcement, Run Custom Command, Discord Notification values, and Discord embed fields. Use <code>$(title)</code> only for an EventSub event title/name, <code>$(streamtitle)</code> for the current broadcast title, and <code>$(streamcategory)</code> or <code>$(streamgame)</code> for the current broadcast category. EventSub <code>$(game)</code> is retired and no longer returns the stream category.</div><div class="custom-variable-note detail">Discord delivery: authenticated bot channel is primary when configured; a saved webhook is used only as fallback after a definitely-not-sent bot failure. Ambiguous bot sends are never duplicated through the webhook. Mentions: type <code>@everyone</code> or <code>@here</code> directly and choose a mention mode that allows them. For a role, use Discord mention syntax <code>&lt;@&amp;ROLE_ID&gt;</code> and allow role pings. Test Delivery always suppresses mentions.</div>
           </div>
         </dialog>
       </div>
@@ -687,7 +535,6 @@
         <div class="custom-command-header">
           <div>
             <h3>Native Commands</h3>
-            <div class="detail">Built-in commands handled directly by SqwertArmyBot code. They are reserved from Custom Commands because they perform bot actions; their user-facing responses can be customized here.</div>
           </div>
           <div class="custom-command-list-controls">
             <label class="custom-command-sort-label" for="nativeCommandUserLevelFilter">User Level
@@ -704,60 +551,108 @@
         </div>
 
         <div id="nativeCommandList" class="native-command-list">
+          <div class="native-command-card" data-native-command="commands" data-user-level="everyone">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!commands</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
+              <div class="detail">Opens the public command directory.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
+          </div>
+
           <div class="native-command-card" data-native-command="recap" data-user-level="everyone">
             <div class="native-command-main">
               <div class="native-command-title"><code>!recap</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
-              <div class="detail">Reports the next hourly recap ETA or the current recap state. Uses its own 5-minute command cooldown.</div>
+              <div class="detail">Shows recap status and ETA.</div>
             </div>
-            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
+          </div>
+
+          <div class="native-command-card" data-native-command="last" data-user-level="everyone">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!last</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
+              <div class="detail">Shows the current stored !last value. Manual emergency override is available in WebUI.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Manage</button></div>
+          </div>
+
+          <div class="native-command-card" data-native-command="clip" data-user-level="moderator">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!clip</code><span class="user-level-badge user-level-moderator">Moderator</span><span class="native-command-status enabled">AI</span></div>
+              <div class="detail">Creates a Twitch clip.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Settings</button></div>
+          </div>
+
+          <div class="native-command-card" data-native-command="cliplast" data-user-level="moderator">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!cliplast</code><span class="user-level-badge user-level-moderator">Moderator + Allowlist</span><span class="native-command-status enabled">AI</span></div>
+              <div class="detail">Creates a clip and saves it as !last. Additional usernames can be authorized in Settings.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Settings</button></div>
+          </div>
+
+          <div class="native-command-card" data-native-command="textlast" data-user-level="moderator">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!textlast</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
+              <div class="detail">Saves a timestamp text fallback as the current !last when Twitch cannot publish a clip.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
+          </div>
+
+          <div class="native-command-card" data-native-command="setlast" data-user-level="moderator">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!setlast</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
+              <div class="detail">Saves a Twitch clip as !last.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
           </div>
 
           <div class="native-command-card" data-native-command="startrecap" data-user-level="moderator">
             <div class="native-command-main">
               <div class="native-command-title"><code>!startrecap</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
-              <div class="detail">Resumes automatic hourly recaps after they have been paused.</div>
+              <div class="detail">Resumes hourly recaps.</div>
             </div>
-            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
           </div>
 
           <div class="native-command-card" data-native-command="stoprecap" data-user-level="moderator">
             <div class="native-command-main">
               <div class="native-command-title"><code>!stoprecap</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
-              <div class="detail">Pauses automatic hourly recaps while preserving the current recap window.</div>
+              <div class="detail">Pauses hourly recaps.</div>
             </div>
-            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
           </div>
 
           <div class="native-command-card" data-native-command="repin" data-user-level="moderator">
             <div class="native-command-main">
               <div class="native-command-title"><code>!repin</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
-              <div class="detail">Enables Persistent Stream Pin and restores the configured pin immediately.</div>
+              <div class="detail">Enables Rotating Pinned Banners; restores one when the pin slot is free.</div>
             </div>
-            <div class="custom-command-actions"><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"></div>
           </div>
 
           <div class="native-command-card" data-native-command="unpin" data-user-level="moderator">
             <div class="native-command-main">
               <div class="native-command-title"><code>!unpin</code><span class="user-level-badge user-level-moderator">Moderator</span></div>
-              <div class="detail">Unpins the current message and disables Persistent Stream Pin.</div>
+              <div class="detail">Disables Rotating Pinned Banners and removes its banner if currently pinned.</div>
             </div>
-            <div class="custom-command-actions"><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"></div>
           </div>
 
           <div class="native-command-card" data-native-command="optout" data-user-level="everyone">
             <div class="native-command-main">
               <div class="native-command-title"><code>!optout</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
-              <div class="detail">Opts the viewer out of Viewer Profiles immediately. Learning and AI use stop at once; the existing profile is retained for 30 days in case they opt back in, then its stored profile content is deleted.</div>
+              <div class="detail">Stops Viewer Profile learning and use; retained data expires after 30 days.</div>
             </div>
-            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
           </div>
 
           <div class="native-command-card" data-native-command="optin" data-user-level="everyone">
             <div class="native-command-main">
               <div class="native-command-title"><code>!optin</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
-              <div class="detail">Opts the viewer back into Viewer Profiles. If they return within 30 days, their retained profile is reactivated; after that, a new profile starts fresh.</div>
+              <div class="detail">Restores Viewer Profile learning and use.</div>
             </div>
-            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button><span class="native-command-status enabled">Built-in</span></div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Responses</button></div>
           </div>
         </div>
 
@@ -765,12 +660,11 @@
           <div class="custom-dialog-header">
             <div>
               <h3 id="nativeResponseDialogTitle">Native Command Responses</h3>
-              <div class="detail">Customize user-facing chat responses without changing what the command actually does.</div>
             </div>
             <button id="closeNativeResponseDialogBtn" class="secondary" type="button">Close</button>
           </div>
           <div id="nativeResponseFields" class="native-response-fields"></div>
-          <div class="detail">Variables: <code>$(user)</code> is available everywhere. Some responses also support <code>$(remaining)</code> or <code>$(messages)</code>.</div>
+          <div class="detail">Variables: <code>$(user)</code>; clips: <code>$(clipurl)</code>, <code>$(cliptitle)</code>; cooldowns: <code>$(remaining)</code>; clip failures: <code>$(category)</code>, <code>$(error)</code>, <code>$(status)</code>.</div>
           <div class="custom-editor-actions">
             <button id="saveNativeResponseBtn" type="button">Save Responses</button>
             <button id="resetNativeResponseBtn" class="secondary" type="button">Reset Command to Defaults</button>
@@ -778,7 +672,6 @@
           <div id="nativeResponseMsg" class="detail"></div>
         </dialog>
 
-        <div class="native-command-note detail">Native Commands is intentionally for stateful or privileged bot actions. Ordinary text responses, counters, random replies, and inline triggers should stay in Custom Commands.</div>
       </div>
     </div>
 
@@ -799,11 +692,9 @@
         <div id="streamLoreAiView" class="subsection-view open">
           <div class="memory-block learned-lore-block">
             <div class="custom-response-heading"><strong>AI-Learned Stream Lore (Global)</strong><span id="streamLoreObservationCount" class="detail">0 observations</span></div>
-            <div class="detail">This is channel-wide lore, not per-viewer memory. New AI observations and suggested revisions stay in Pending Lore until a moderator reviews them. Approved lore can be toggled on/off with <strong>Use</strong>; Unlearn permanently deletes an approved item.</div>
 
             <div class="learned-review-section learned-review-pending">
               <div class="custom-response-heading"><strong>Pending Lore & Revisions</strong><span id="streamLorePendingCount" class="detail">0 pending reviews</span></div>
-              <div class="detail">Review both newly discovered lore and suggested revisions here. New lore can automatically refine while pending. Revision cards show the current approved wording beside the AI suggestion before you Accept Revision or Keep Current.</div>
               <div class="pending-confidence-filter-row">
                 <label class="custom-command-sort-label" for="streamLorePendingConfidenceFilter">Confidence
                   <select id="streamLorePendingConfidenceFilter" aria-label="Filter pending stream lore by confidence">
@@ -821,7 +712,6 @@
               <div class="custom-command-header learned-review-header">
                 <div>
                   <h4>Approved Lore</h4>
-                  <div class="detail">Approved observations are eligible for AI context when Use is enabled. New evidence can strengthen support or suggest a revision; any suggested revision appears in Pending Lore above. Approved wording never changes until you accept it.</div>
                 </div>
                 <div class="custom-command-list-controls">
                   <label class="list-search-wrap" for="streamLoreApprovedSearch">
@@ -861,7 +751,7 @@
 
             <div class="learned-review-section lore-directive-settings">
               <div class="custom-response-heading"><strong>Moderator Lore Directives</strong></div>
-              <div class="detail">Mods/Broadcaster can tag <code id="streamLoreDirectiveMention">@&lt;bot_username&gt;</code> without a trailing <code>?</code> and use a clear save/remember instruction such as <code>add the fire alarm to the lore</code>. Only recognized lore-save directives trigger this path. The bot makes one immediate Gemini extraction and sends the result to Pending Stream Lore for normal review.</div>
+              <div class="detail">Example: <code id="streamLoreDirectiveMention">@&lt;bot_username&gt;</code> <code>add the fire alarm to the lore</code></div>
               <div class="personality-controls">
                 <label class="inline-check"><input id="streamLoreDirectiveEnabled" type="checkbox" checked> Enable mod/broadcaster lore directives</label>
                 <label class="inline-check"><input id="streamLoreDirectiveSendResponses" type="checkbox" checked> Send chat responses for recognized directives</label>
@@ -873,7 +763,7 @@
                 <textarea id="streamLoreDirectiveAlreadyKnownResponse" maxlength="500" rows="2" placeholder="@$(user), that already matches existing Stream Lore."></textarea>
                 <label class="prompt-label" for="streamLoreDirectiveFailureResponse">Could-not-extract response</label>
                 <textarea id="streamLoreDirectiveFailureResponse" maxlength="500" rows="2" placeholder="@$(user), I couldn't turn that into a lore proposal. Give me a little more context."></textarea>
-                <div class="detail">These are deterministic templates, not personality replies. Variables: <code>$(user)</code>, <code>$(lore)</code> (the exact generated pending wording), and <code>$(status)</code>. The defaults deliberately do not use <code>$(lore)</code>, so the confirmation stays simple.</div>
+                <div class="detail">Variables: <code>$(user)</code>, <code>$(lore)</code>, <code>$(status)</code>.</div>
               </div>
               <div class="custom-editor-actions">
                 <button id="saveStreamLoreDirectiveSettingsBtn" type="button">Save Lore Directive Settings</button>
@@ -889,11 +779,10 @@
             <div class="custom-command-header">
               <div>
                 <h4>Manually Added Lore</h4>
-                <div class="detail">Structured moderator-written lore. <strong>Global</strong> entries are always available as background context. <strong>Subject-specific</strong> entries are only loaded when their subject or an alias is actually referenced.</div>
+                <div class="detail"><strong>Global</strong> is always available. <strong>Subject-specific</strong> loads only when its subject or alias is mentioned.</div>
               </div>
               <button id="addManualLoreBtn" type="button">Add Lore Entry</button>
             </div>
-            <div class="detail manual-lore-guidance">Use Subject-specific for people, characters, recurring entities, or topics such as <code>Motmo_</code>, <code>coosgoose</code>, <code>Chair</code>, or <code>Kaizo IronMon</code>. This keeps unrelated lore out of Tagged Questions.</div>
             <div class="custom-response-heading"><strong>Manual Lore Cards</strong><span id="manualLoreCount" class="detail">0 entries</span></div>
             <div id="manualLoreList" class="manual-lore-list"></div>
             <div id="loreMsg" class="detail"></div>
@@ -903,7 +792,6 @@
             <div class="custom-editor-header">
               <div>
                 <h4 id="manualLoreDialogTitle">Add Lore Entry</h4>
-                <div class="detail">Keep one subject or one global concept per card.</div>
               </div>
               <button id="manualLoreDialogClose" class="secondary" type="button">Close</button>
             </div>
@@ -917,12 +805,11 @@
             <input id="manualLoreSubject" type="text" maxlength="80" placeholder="Example: Chat culture">
             <div id="manualLoreSubjectHelp" class="detail">For Global lore this is only an organizational label.</div>
             <div id="manualLoreAliasesPanel" hidden>
-              <label class="prompt-label" for="manualLoreAliases">Aliases</label>
-              <input id="manualLoreAliases" type="text" placeholder="Comma-separated, e.g. Motmo, Motmo_">
-              <div class="detail">Any subject or alias match can load this card for a Tagged Question.</div>
+              <label class="prompt-label" for="manualLoreAliases">Aliases (comma-separated)</label>
+              <input id="manualLoreAliases" type="text" placeholder="Motmo, Motmo_">
             </div>
             <label class="prompt-label" for="manualLoreText">Lore</label>
-            <textarea id="manualLoreText" maxlength="2400" placeholder="Write the facts/context that belong to this subject or global concept."></textarea>
+            <textarea id="manualLoreText" maxlength="2400" placeholder="Facts and context"></textarea>
             <div id="manualLoreTextCount" class="detail">0/2400 characters</div>
             <label class="inline-check"><input id="manualLoreEnabled" type="checkbox" checked> Use this lore in AI context</label>
             <div class="custom-editor-actions">
@@ -937,10 +824,9 @@
       <div id="botPersonalityView" class="subsection-view">
       <div class="memory-block">
         <h4>Bot Personality & Tagged Questions</h4>
-        <div class="detail">When a message starts with <code id="botTaggedQuestionMention">@&lt;bot_username&gt;</code> and ends with <code>?</code>, the bot can send the question to Gemini 3.5 Flash-Lite and answer in the personality below. Tagged AI answers reply directly to the triggering Twitch message when possible. Leaving the Personality field blank disables tagged AI answers.</div>
-        <label class="prompt-label" for="botPersonalityName">Name</label>
+        <div class="detail">Syntax: <code id="botTaggedQuestionMention">@&lt;bot_username&gt;</code> <code>&lt;question&gt;?</code></div>
+        <label class="prompt-label" for="botPersonalityName">Response Name <span class="detail">(optional)</span></label>
         <input id="botPersonalityName" type="text" maxlength="80" placeholder="Example: OakBot">
-        <div class="detail">Optional. Tagged AI replies will begin with a bold-styled Unicode prefix such as <code>(𝗮𝘀 𝗢𝗮𝗸𝗕𝗼𝘁):</code>. This affects tagged questions only; hourly recaps and other bot messages are unchanged.</div>
         <label class="prompt-label" for="botPersonality">Personality</label>
         <textarea id="botPersonality" maxlength="12000" placeholder="Example: You are Professor Oak with exhausted dad energy. Be knowledgeable, concise, slightly dramatic, and keep getting annoyed that nobody lets you out of the bag."></textarea>
         <div id="botPersonalityCount" class="detail">0/12000 characters</div>
@@ -950,25 +836,24 @@
           <div class="personality-cooldown-field">
             <label class="prompt-label" for="botPersonalityCooldown">Cooldown</label>
             <div class="duration-field"><input id="botPersonalityCooldown" type="number" min="5" max="86400" step="0.001" value="5"><span class="duration-unit">seconds</span></div>
-            <div class="detail">Global cooldown for regular viewers. Minimum 5 seconds. Bypassing mods do not start or extend the viewer cooldown.</div>
+            <div class="detail">Regular viewers only; mods can bypass. If Exa web search is rate-limited or unavailable, this same duration controls when web search is tried again; mods do not bypass that backend cooldown.</div>
           </div>
           <div class="personality-cooldown-field">
             <label class="prompt-label" for="botPersonalityRecapBuffer">Recap Collision Buffer</label>
             <div class="duration-field"><input id="botPersonalityRecapBuffer" type="number" min="0" max="120" step="1" value="12"><span class="duration-unit">seconds</span></div>
-            <div class="detail">Hourly recaps yield while a Tagged Question is being answered, then wait this long after its reply. Tagged Question replies are never delayed. Set to 0 to disable.</div>
+            <div class="detail">Recaps wait this long after an AI reply. Set 0 to disable.</div>
           </div>
           <label class="inline-check personality-audience-toggle"><input id="botPersonalityUseCooldownResponse" type="checkbox"> Send a custom response while tagged questions are on cooldown</label>
           <div id="botPersonalityCooldownResponsePanel" class="personality-cooldown-response-panel" hidden>
             <label class="prompt-label" for="botPersonalityCooldownResponse">Cooldown Message</label>
             <textarea id="botPersonalityCooldownResponse" maxlength="500" placeholder="$user, try asking again in $time."></textarea>
-            <div class="detail">Optional. <code>$user</code> inserts the viewer name and <code>$time</code> inserts the remaining cooldown, such as <code>14m 51s</code>. Also accepts <code>$(user)</code>, <code>$(time)</code>, and <code>$remaining</code>.</div>
+            <div class="detail">Variables: <code>$user</code>, <code>$time</code>.</div>
           </div>
         </div>
         <div class="ai-retry-panel">
           <div class="ai-retry-heading">
             <div>
               <div class="label">AI Retries</div>
-              <div class="detail">Retries temporary Gemini errors. If all attempts fail, the bot sends the fallback response below.</div>
             </div>
             <label class="inline-check personality-audience-toggle"><input id="botPersonalityRetryEnabled" type="checkbox" checked> Retry temporary AI failures</label>
           </div>
@@ -976,12 +861,12 @@
             <div>
               <label class="prompt-label" for="botPersonalityRetryCount">Retries</label>
               <input id="botPersonalityRetryCount" type="number" min="0" max="2" step="1" value="2">
-              <div class="detail">Default 2. Retry attempts are kept inside an approximately 15-second total retry window.</div>
+              <div class="detail">Max 2; about 15 seconds total.</div>
             </div>
             <div class="ai-retry-failure-response">
               <label class="prompt-label" for="botPersonalityFailureResponse">Failure Message</label>
               <textarea id="botPersonalityFailureResponse" maxlength="500">Sorry $user, my AI brain is overloaded right now. Try asking me again in a moment.</textarea>
-              <div class="detail"><code>$user</code> inserts the viewer name.</div>
+              <div class="detail">Variable: <code>$user</code>.</div>
             </div>
           </div>
         </div>
@@ -989,40 +874,40 @@
           <div class="ai-retry-heading">
             <div>
               <div class="label">Prompt Injection Protection</div>
-              <div class="detail">Message sent when a tagged question is blocked as a likely prompt-injection attempt or when an AI response is suppressed for leaking protected prompt/configuration content.</div>
+              <div class="detail">Used when security checks block a question or response.</div>
             </div>
           </div>
           <label class="prompt-label" for="botPersonalitySecurityRefusalResponse">Security Refusal Message</label>
           <textarea id="botPersonalitySecurityRefusalResponse" maxlength="500">Cute. Chat does not get to rewrite my instructions or make me reveal them. Ask me an actual question.</textarea>
-          <div class="detail"><code>$user</code> or <code>$(user)</code> inserts the viewer name. Leaving this blank restores the built-in default when saved. Security protection itself remains enabled.</div>
+          <div class="detail">Variable: <code>$user</code>. Blank restores the default.</div>
         </div>
         <div class="session-memory-panel">
           <label class="inline-check personality-audience-toggle"><input id="sessionMemoryEnabled" type="checkbox" checked> Use Session Memory</label>
-          <div class="detail">Temporary current-stream memory is built from each completed hourly recap window so tagged questions can answer about earlier moments without relying on the short public recap. It is automatically removed when the stream ends.</div>
+          <div class="detail">Temporary current-stream memory; cleared when the stream ends.</div>
           <div id="sessionMemoryStatus" class="detail session-memory-status">Session memory status not loaded yet.</div>
           <button id="sessionMemorySettingsToggle" class="secondary advanced-toggle" type="button" aria-expanded="false" aria-controls="sessionMemorySettingsBody">Show Advanced Session Memory Settings</button>
           <div id="sessionMemorySettingsBody" class="advanced-settings-body">
-            <div class="advanced-warning">These settings control how much temporary stream memory is supplied to tagged AI questions. Detailed hourly blocks are still retained for the active stream; these limits primarily control what is injected into each question.</div>
+            <div class="advanced-warning">Controls how much current-stream memory is supplied to each Tagged Question.</div>
             <div class="session-memory-settings-grid">
               <div>
                 <label class="prompt-label" for="sessionMemoryRecentHours">Recent Detail (hours)</label>
                 <input id="sessionMemoryRecentHours" type="number" min="1" max="8" step="1" value="2">
-                <div class="detail">Completed memory blocks inside this recent window are included in full.</div>
+                <div class="detail">Blocks in this window are included in full.</div>
               </div>
               <div>
                 <label class="prompt-label" for="sessionMemoryRelevantOlder">Older Blocks</label>
                 <input id="sessionMemoryRelevantOlder" type="number" min="0" max="6" step="1" value="2">
-                <div class="detail">Older blocks are keyword-matched against the viewer's question. Compact summaries for the full stream remain available.</div>
+                <div class="detail">Number of keyword-matched older blocks.</div>
               </div>
               <div>
                 <label class="prompt-label" for="sessionMemoryRecentChat">Recent Chat</label>
                 <input id="sessionMemoryRecentChat" type="number" min="0" max="100" step="1" value="30">
-                <div class="detail">Covers the current hour before the next memory block is generated. Set to 0 to disable.</div>
+                <div class="detail">Current-window messages before the next recap. Set 0 to disable.</div>
               </div>
               <div>
                 <label class="prompt-label" for="sessionMemoryMaxContext">Max Context (characters)</label>
                 <input id="sessionMemoryMaxContext" type="number" min="4000" max="40000" step="500" value="18000">
-                <div class="detail">Hard cap on temporary memory injected into one tagged question.</div>
+                <div class="detail">Per-question character cap.</div>
               </div>
             </div>
             <label class="prompt-label" for="sessionMemoryPromptInstructions">Memory Instructions</label>
@@ -1047,13 +932,11 @@
         <div class="memory-block">
           <div>
             <h4>Viewer Profiles</h4>
-            <div class="detail">Viewer context learned from meaningful chat and available for tagged AI questions.</div>
           </div>
 
           <div class="viewer-profile-settings-card">
             <div>
               <strong>Profile Settings</strong>
-              <div class="detail">Learn useful, non-sensitive viewer context automatically. Learning and Tagged Question use can be enabled independently.</div>
             </div>
             <div class="viewer-profile-settings-toggles">
               <label class="inline-check"><input id="viewerProfileLearningEnabled" type="checkbox" checked> Automatic Learning</label>
@@ -1063,9 +946,9 @@
           </div>
           <div id="viewerProfileSettingsMsg" class="detail"></div>
 
+
           <div class="learned-review-section learned-review-pending viewer-profile-global-pending-review">
             <div class="custom-response-heading"><strong>Pending AI Observations & Revisions</strong><span id="viewerProfilePendingReviewCount" class="detail">0 pending reviews</span></div>
-            <div class="detail">Review newly learned viewer observations and suggested revisions here without opening each profile. Each item shows the viewer it belongs to. New observations use Approve/Reject; revisions use Accept Revision/Keep Current.</div>
             <div class="pending-confidence-filter-row">
               <label class="custom-command-sort-label" for="viewerProfilePendingConfidenceFilter">Confidence
                 <select id="viewerProfilePendingConfidenceFilter" aria-label="Filter pending viewer observations by confidence">
@@ -1084,7 +967,6 @@
             <div class="custom-command-header learned-review-header">
               <div>
                 <h4>Viewer Profiles</h4>
-                <div class="detail">Open a profile for moderator notes, approved observations, revisions, per-viewer learning controls, or detailed history.</div>
               </div>
               <div class="custom-command-list-controls">
                 <label class="list-search-wrap" for="viewerProfileSearch">
@@ -1120,6 +1002,32 @@
               </div>
             </div>
             <div class="custom-command-add-row"><button id="addViewerProfileBtn" type="button">Add Viewer Profile</button></div>
+
+            <div class="viewer-profile-cleanup-shell">
+              <button id="viewerProfileCleanupToggle" class="secondary advanced-toggle" type="button" aria-expanded="false" aria-controls="viewerProfileCleanupBody">Show Profile Cleanup</button>
+              <div id="viewerProfileCleanupBody" class="advanced-settings-body">
+                <div class="bulk-cleanup-panel viewer-profile-cleanup-panel">
+                  <strong>Profile Cleanup</strong>
+                  <label class="custom-command-sort-label" for="viewerProfileCleanupStatus">Observations
+                    <select id="viewerProfileCleanupStatus">
+                      <option value="both">Pending + Approved</option>
+                      <option value="pending">Pending only</option>
+                      <option value="approved">Approved only</option>
+                    </select>
+                  </label>
+                  <label class="custom-command-sort-label" for="viewerProfileCleanupConfidence">Confidence
+                    <select id="viewerProfileCleanupConfidence">
+                      <option value="low">Low only</option>
+                      <option value="medium" selected>Medium &amp; lower</option>
+                      <option value="high">All confidence</option>
+                    </select>
+                  </label>
+                  <button id="deleteViewerFactsByConfidenceBtn" class="danger" type="button">Delete Matching Observations</button>
+                  <button id="clearAllViewerProfilesBtn" class="danger" type="button">Clear All Viewer Profiles</button>
+                </div>
+                <div id="viewerProfileBulkCleanupMsg" class="detail"></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1136,9 +1044,8 @@
               <div><label class="prompt-label" for="viewerProfileUsername">Twitch Username</label><input id="viewerProfileUsername" type="text" maxlength="80" placeholder="coosgoose"></div>
               <div><label class="prompt-label" for="viewerProfileDisplayName">Display Name</label><input id="viewerProfileDisplayName" type="text" maxlength="80" placeholder="CoosGoose"></div>
             </div>
-            <label class="prompt-label" for="viewerProfileAliases">Aliases / nicknames</label>
+            <label class="prompt-label" for="viewerProfileAliases">Aliases / nicknames (comma-separated)</label>
             <input id="viewerProfileAliases" type="text" maxlength="1000" placeholder="Coos, Goose">
-            <div class="detail">Comma-separated. Used to recognize profile references in tagged questions.</div>
             <div class="viewer-profile-form-grid viewer-profile-toggle-grid">
               <label class="inline-check"><input id="viewerProfileEnabled" type="checkbox" checked> Available to Tagged Questions</label>
               <label class="inline-check"><input id="viewerProfileLearningForUser" type="checkbox" checked> Allow Automatic Learning for this viewer</label>
@@ -1149,7 +1056,6 @@
               <div class="custom-command-header learned-review-header">
                 <div>
                   <div class="custom-response-heading"><strong>Approved Learned Observations</strong><span id="viewerProfileFactCount" class="detail">0 approved</span></div>
-                  <div class="detail">Only approved observations can be used as Tagged Question context. Use can temporarily disable one without deleting it. New evidence can strengthen support or suggest a revision; any suggested revision appears in Pending AI Observations below. Approved wording never changes until you accept it.</div>
                 </div>
                 <div class="custom-command-list-controls">
                   <label class="list-search-wrap" for="viewerProfileFactSearch">
@@ -1186,7 +1092,6 @@
             </div>
             <div class="learned-review-section learned-review-pending viewer-profile-pending-review">
               <div class="custom-response-heading"><strong>Pending AI Observations & Revisions</strong><span id="viewerProfilePendingFactCount" class="detail">0 pending reviews</span></div>
-              <div class="detail">This review queue contains both new observations and suggested revisions for this viewer. New observations can automatically refine while pending. Revision cards show the current approved wording beside the suggestion before you Accept Revision or Keep Current.</div>
               <div class="pending-confidence-filter-row">
                 <label class="custom-command-sort-label" for="viewerProfilePendingFactConfidenceFilter">Confidence
                   <select id="viewerProfilePendingFactConfidenceFilter" aria-label="Filter this viewer's pending observations by confidence">
@@ -1209,19 +1114,95 @@
       </div>
     </div>
 
+    <div id="vipPanel" class="section-panel">
+      <div class="vip-page-heading">
+        <div><h3>VIP Manager</h3><div class="detail">Create VIP rewards, manage expiry dates, and follow redemption results.</div></div>
+        <button id="vipRefreshBtn" class="secondary" type="button">Refresh</button>
+      </div>
+      <div class="vip-connection-card">
+        <div><div class="label">Broadcaster connection</div><div id="vipConnectionStatus" class="value warn">Checking...</div><div id="vipConnectionDetail" class="detail"></div></div>
+        <button id="vipConnectionsBtn" class="secondary" type="button">Open Twitch OAuth</button>
+      </div>
+      <div id="vipStateErrors" class="vip-notice detail warn" role="status" hidden></div>
+      <div class="vip-summary" aria-label="VIP overview">
+        <div class="box"><div class="label">Managed temporary VIPs</div><div id="vipManagedCount" class="value">—</div></div>
+        <div class="box"><div class="label">Protected VIPs</div><div id="vipProtectedCount" class="value">—</div></div>
+        <div class="box"><div class="label">Redemptions needing attention</div><div id="vipAttentionCount" class="value">—</div></div>
+      </div>
+      <div id="vipMessage" class="detail vip-message" role="status" aria-live="polite"></div>
+      <div class="subsection-nav vip-view-nav" role="tablist" aria-label="VIP manager views">
+        <button id="vipMembersTab" class="secondary active" type="button" role="tab" aria-controls="vipMembersView" aria-selected="true">VIPs</button>
+        <button id="vipRewardsTab" class="secondary" type="button" role="tab" aria-controls="vipRewardsView" aria-selected="false">Channel Point Rewards</button>
+        <button id="vipRedemptionsTab" class="secondary" type="button" role="tab" aria-controls="vipRedemptionsView" aria-selected="false">Redemption History</button>
+      </div>
+
+      <section id="vipMembersView" class="vip-subview" role="tabpanel" aria-labelledby="vipMembersTab">
+        <div class="vip-section-heading"><div><h4>Current VIPs</h4><div class="detail">Existing and permanent VIPs are protected. QwertBot automatically removes only the temporary VIPs it manages.</div></div><button id="vipGrantBtn" type="button" disabled>Grant Temporary VIP</button></div>
+        <div class="vip-filter-row">
+          <label class="vip-search"><span class="sr-only">Search VIPs</span><input id="vipSearch" type="search" placeholder="Search viewers..." autocomplete="off"></label>
+          <label><span class="sr-only">Filter VIPs</span><select id="vipMemberFilter"><option value="all">All VIPs</option><option value="temporary">Temporary VIPs</option><option value="protected">Protected VIPs</option></select></label>
+        </div>
+        <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col">Actions</th></tr></thead><tbody id="vipMembersBody"><tr><td colspan="4" class="vip-empty">Open VIP Manager to load the channel’s VIPs.</td></tr></tbody></table></div>
+        <p class="detail">QwertBot checks for expired VIPs about every 30 seconds, including while the stream is offline. Twitch delays can postpone removal. If QwertBot is stopped, overdue expiries are processed when it starts again.</p>
+      </section>
+
+      <section id="vipRewardsView" class="vip-subview" role="tabpanel" aria-labelledby="vipRewardsTab" hidden>
+        <div class="vip-section-heading"><div><h4>VIP Rewards</h4><div class="detail">Create the reward through QwertBot so it can fulfill requests and refund channel points.</div></div><button id="vipCreateRewardBtn" type="button" disabled>Create VIP Reward</button></div>
+        <div class="vip-notice detail">New requests stay in Twitch’s reward queue until the VIP result is confirmed. A successful assignment fulfills the request. A failed assignment is rejected and refunded; unresolved results stay visible for review.</div>
+        <div id="vipRewardList" class="vip-reward-list"><div class="vip-empty">Loading rewards...</div></div>
+        <p class="detail">Supported durations: minutes, hours, days, and weeks, from 1 minute to 365 days per redemption. A repeat redemption adds its duration to the viewer’s remaining VIP time. Duration edits apply to future redemptions.</p>
+      </section>
+
+      <section id="vipRedemptionsView" class="vip-subview" role="tabpanel" aria-labelledby="vipRedemptionsTab" hidden>
+        <div class="vip-section-heading"><div><h4>Redemption History</h4><div class="detail">Recent VIP requests, fulfillment, refunds, and requests that need attention.</div></div><label><span class="sr-only">Filter redemptions</span><select id="vipRedemptionFilter"><option value="all">All recent requests</option><option value="attention">Needs attention</option></select></label></div>
+        <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer / Requested</th><th scope="col">Reward</th><th scope="col">Result</th><th scope="col">Actions</th></tr></thead><tbody id="vipRedemptionsBody"><tr><td colspan="4" class="vip-empty">No redemption history loaded.</td></tr></tbody></table></div>
+        <p class="detail">“Refund pending” means Twitch has not confirmed the cancellation yet. QwertBot keeps the request for retry. Requests marked “Needs review” require a confirmed VIP result before they can be resolved.</p>
+      </section>
+      <div class="vip-footer"><div id="vipTimeZone" class="detail"></div><div id="vipUpdatedAt" class="detail"></div></div>
+
+      <dialog id="vipRewardDialog" class="entity-editor-dialog vip-editor-dialog" aria-labelledby="vipRewardDialogTitle">
+        <form id="vipRewardForm">
+          <div class="custom-dialog-header"><h3 id="vipRewardDialogTitle">Create VIP Reward</h3><button id="vipCloseRewardBtn" class="secondary" type="button" aria-label="Close VIP reward editor">Close</button></div>
+          <div class="vip-form-grid">
+            <label class="vip-field-wide" for="vipRewardTitle">Reward title<input id="vipRewardTitle" type="text" maxlength="45" required placeholder="7 Day VIP"></label>
+            <label for="vipRewardCost">Channel point cost<input id="vipRewardCost" type="number" min="1" max="1000000000" step="1" required placeholder="Choose a point cost"></label>
+            <div class="vip-duration-fields"><label for="vipRewardDurationAmount">VIP duration<input id="vipRewardDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipRewardDurationUnit">Unit<select id="vipRewardDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
+            <label class="vip-field-wide" for="vipRewardPrompt">Description<textarea id="vipRewardPrompt" maxlength="200" rows="3" placeholder="Shown in the Twitch reward menu"></textarea></label>
+          </div>
+          <p class="detail">1 minute to 365 days. Time starts when VIP is assigned. Repeat redemptions extend the remaining time.</p>
+          <details class="vip-reward-limits"><summary>Cooldown and redemption limits</summary><div class="vip-form-grid"><label for="vipRewardCooldown">Global cooldown (seconds)<input id="vipRewardCooldown" type="number" min="0" max="604800" step="1" value="0"></label><label for="vipRewardMaxPerStream">Maximum per stream<input id="vipRewardMaxPerStream" type="number" min="0" step="1" value="0"></label><label for="vipRewardMaxPerUser">Maximum per viewer per stream<input id="vipRewardMaxPerUser" type="number" min="0" step="1" value="0"></label></div><div class="detail">Use 0 for no limit. A cooldown of at least 60 seconds is shown in Twitch’s reward menu.</div></details>
+          <div class="vip-checkbox-row"><label class="inline-check"><input id="vipRewardEnabled" type="checkbox" checked> Enabled in Twitch’s reward menu</label><label class="inline-check"><input id="vipRewardPaused" type="checkbox"> Pause new redemptions</label></div>
+          <div class="vip-notice detail">QwertBot keeps the request queue enabled so failed VIP assignments can be refunded. Existing and permanent VIPs are protected; their redemption is refunded instead of starting an expiry timer.</div>
+          <div id="vipRewardDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
+          <div class="vip-dialog-actions"><button id="vipSaveRewardBtn" type="submit">Create on Twitch</button><button id="vipCancelRewardBtn" class="secondary" type="button">Cancel</button></div>
+        </form>
+      </dialog>
+
+      <dialog id="vipDurationDialog" class="entity-editor-dialog vip-duration-dialog" aria-labelledby="vipDurationDialogTitle">
+        <form id="vipDurationForm">
+          <div class="custom-dialog-header"><h3 id="vipDurationDialogTitle">Grant Temporary VIP</h3><button id="vipCloseDurationBtn" class="secondary" type="button" aria-label="Close VIP duration editor">Close</button></div>
+          <p id="vipDurationDescription" class="detail"></p>
+          <label id="vipGrantUsernameField" for="vipGrantUsername">Twitch username<input id="vipGrantUsername" type="text" maxlength="26" pattern="@?[A-Za-z0-9_]{1,25}" autocomplete="off" placeholder="username" required></label>
+          <div class="vip-duration-fields"><label for="vipGrantDurationAmount">Duration<input id="vipGrantDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipGrantDurationUnit">Unit<select id="vipGrantDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
+          <p class="detail">Choose from 1 minute to 365 days. A day is exactly 24 hours.</p>
+          <div id="vipDurationDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
+          <div class="vip-dialog-actions"><button id="vipSaveDurationBtn" type="submit">Grant VIP</button><button id="vipCancelDurationBtn" class="secondary" type="button">Cancel</button></div>
+        </form>
+      </dialog>
+    </div>
+
     <div id="oauthPanel" class="section-panel">
-      <h3>OAuth Management</h3>
+      <h3>Twitch OAuth Management</h3>
+      <div class="detail">Connections for the Twitch bot and broadcaster. VIP rewards require broadcaster permission to manage VIPs and channel point redemptions.</div>
       <div class="oauth-grid">
-        <div class="box"><div class="label">Bot OAuth</div><div id="oauthStatusBox" class="value warn">Checking...</div><div id="oauthDetail" class="detail"></div><div class="oauth-action"><button id="oauthBtn">Authorize / Reauthorize Twitch Bot</button><div id="oauthMsg" class="detail"></div></div></div>
-        <div class="box"><div class="label">Broadcaster OAuth</div><div id="broadcasterStatusBox" class="value warn">Checking...</div><div id="broadcasterDetail" class="detail"></div><div class="oauth-action"><button id="broadcasterOauthBtn">Authorize / Reauthorize Broadcaster</button><div id="broadcasterOauthMsg" class="detail"></div></div></div>
+        <div class="box"><div id="oauthBotLabel" class="label">Bot OAuth</div><div id="oauthStatusBox" class="value warn">Checking...</div><div id="oauthDetail" class="detail"></div><div class="oauth-action"><button id="oauthBtn">Authorize / Reauthorize Twitch Bot</button><div id="oauthMsg" class="detail"></div></div></div>
+        <div class="box"><div id="oauthBroadcasterLabel" class="label">Broadcaster OAuth</div><div id="broadcasterStatusBox" class="value warn">Checking...</div><div id="broadcasterDetail" class="detail"></div><div class="oauth-action"><button id="broadcasterOauthBtn">Authorize / Reauthorize Broadcaster</button><div id="broadcasterOauthMsg" class="detail"></div></div></div>
+        <div class="box wide"><div class="label">Twitch Chat API</div><div id="oauthChatApiStatusBox" class="value warn">Checking...</div><div id="oauthChatApiDetail" class="detail"></div></div>
       </div>
     </div>
 
     <div id="youtubeAutomationPanel" class="section-panel">
-      <div class="section-intro">
-        <h3>YouTube Commands &amp; Automation</h3>
-        <div class="detail">YouTube-only commands and timers. Twitch commands, variables, counters, and timers remain completely separate.</div>
-      </div>
+      <h3>Commands &amp; Automation</h3>
       <div class="subsection-nav commands-subsection-nav youtube-commands-subsection-nav" role="tablist" aria-label="YouTube commands and automation views">
         <button id="youtubeCustomCommandsViewTab" class="secondary active" type="button">Custom Commands</button>
         <button id="youtubeTimersViewTab" class="secondary" type="button">Timers</button>
@@ -1229,60 +1210,213 @@
       </div>
 
       <div id="youtubeCustomCommandsView" class="subsection-view open youtube-subview">
-        <div class="custom-command-header"><div><h3>Custom Commands</h3><div class="detail">Separate YouTube command records. Supported variables: $(user), $(touser), $(query), $(count), $(counter), $(randomuser), and $(random min max).</div></div><button id="addYoutubeCommandBtn" type="button">Add YouTube Command</button></div>
-        <div class="custom-global-cooldown-card"><div><strong>Global Command Cooldown</strong><div class="detail">Scoped independently per YouTube live chat, so vertical and horizontal viewers do not block each other.</div></div><div class="custom-global-cooldown-input-row"><input id="youtubeGlobalCooldown" type="number" min="0" max="86400" step="1" value="5"><span class="duration-unit">seconds</span><button id="saveYoutubeGlobalCooldownBtn" class="secondary" type="button">Save</button></div></div>
-        <div id="youtubeCommandList" class="custom-command-list"></div><div id="youtubeCommandsMsg" class="detail"></div>
+        <div class="custom-command-header">
+          <h3>Custom Commands</h3>
+          <div class="custom-command-list-controls">
+            <label class="list-search-wrap" for="youtubeCommandSearch">
+              <span class="sr-only">Search YouTube custom commands</span>
+              <input id="youtubeCommandSearch" class="list-search-input" type="search" placeholder="Search commands..." autocomplete="off" aria-label="Search YouTube custom commands">
+            </label>
+            <label class="custom-command-sort-label" for="youtubeCommandUserLevelFilter">User Level
+              <select id="youtubeCommandUserLevelFilter" aria-label="Filter YouTube custom commands by user level">
+                <option value="all">All Levels</option>
+                <option value="everyone">Everyone</option>
+                <option value="member">Member</option>
+                <option value="moderator">Moderator</option>
+                <option value="owner">Owner</option>
+              </select>
+            </label>
+            <label class="custom-command-sort-label" for="youtubeCommandSort">Sort
+              <select id="youtubeCommandSort" aria-label="Sort YouTube custom commands">
+                <option value="created_asc">Date added — oldest first</option>
+                <option value="created_desc">Date added — newest first</option>
+                <option value="name_asc">Name — A to Z</option>
+                <option value="name_desc">Name — Z to A</option>
+                <option value="counter_desc">Counter / uses — highest first</option>
+                <option value="counter_asc">Counter / uses — lowest first</option>
+              </select>
+            </label>
+            <button id="refreshYoutubeCommandsBtn" class="secondary" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="custom-global-cooldown-card">
+          <div class="custom-global-cooldown-copy">
+            <strong>Global Cooldown</strong>
+            <div class="detail">Minimum gap between custom-command messages in each YouTube live chat.</div>
+          </div>
+          <div class="custom-global-cooldown-control">
+            <div class="custom-global-cooldown-input-row">
+              <div class="duration-field compact-duration-field"><input id="youtubeGlobalCooldown" type="number" min="0" max="86400" step="1" value="5"><span class="duration-unit">seconds</span></div>
+              <button id="saveYoutubeGlobalCooldownBtn" class="secondary" type="button">Save</button>
+            </div>
+          </div>
+        </div>
+        <div id="youtubeCommandsMsg" class="detail"></div>
+        <div id="youtubeCommandList" class="custom-command-list"></div>
+        <div id="youtubeCommandPagination" class="list-pagination" aria-label="YouTube custom command pagination">
+          <label class="list-page-size">Show
+            <select id="youtubeCommandPageSize" aria-label="YouTube custom commands per page">
+              <option value="10">10</option><option value="25">25</option><option value="50">50</option>
+            </select>
+          </label>
+          <div id="youtubeCommandPageLabel" class="list-page-label">Page 1 of 1</div>
+          <div class="list-page-buttons">
+            <button id="youtubeCommandPrevPage" class="secondary" type="button" aria-label="Previous YouTube custom command page">←</button>
+            <button id="youtubeCommandNextPage" class="secondary" type="button" aria-label="Next YouTube custom command page">→</button>
+          </div>
+        </div>
+        <div class="custom-command-add-row">
+          <button id="addYoutubeCommandBtn" type="button">Add Custom Command</button>
+        </div>
       </div>
 
-      <div id="youtubeTimersView" class="subsection-view youtube-subview">
-        <div class="custom-command-header"><div><h3>YouTube Timers</h3><div class="detail">Posts to every distinct active YouTube chat. Minimum interval: 10 minutes. With two separate chats, one timer fire sends two messages and uses twice the quota.</div></div><button id="addYoutubeTimerBtn" type="button">Add YouTube Timer</button></div>
-        <div id="youtubeTimerList" class="custom-command-list"></div><div id="youtubeTimersMsg" class="detail"></div>
-      </div>
+      <div id="youtubeTimersView" class="subsection-view youtube-subview"></div>
 
       <div id="youtubeNativeCommandsView" class="subsection-view youtube-subview">
-        <div class="custom-command-header"><div><h3>Native Commands</h3></div></div>
+        <div class="custom-command-header">
+          <div>
+            <h3>Native Commands</h3>
+          </div>
+        </div>
+
         <div id="youtubeNativeCommandList" class="native-command-list">
           <div class="native-command-card" data-youtube-native-command="commands" data-user-level="everyone">
             <div class="native-command-main">
-              <div class="native-command-title"><code>!commands</code><span class="user-level-badge user-level-everyone">Everyone</span><span id="youtubeNativeCommandStatus" class="native-command-status enabled">Enabled</span></div>
+              <div class="native-command-title">
+                <code>!commands</code>
+                <span class="user-level-badge user-level-everyone">Everyone</span>
+                <span id="youtubeNativeCommandStatus" class="native-command-status enabled">Enabled</span>
+              </div>
               <div class="detail">Opens the public YouTube command directory.</div>
             </div>
             <div class="custom-command-actions"><button id="youtubeNativeResponseEditBtn" class="secondary" type="button">Responses</button></div>
           </div>
         </div>
         <div id="youtubeNativeListMsg" class="detail"></div>
+
         <dialog id="youtubeNativeResponseDialog" class="custom-variables-dialog native-response-dialog">
-          <div class="custom-dialog-header"><div><h3>!commands Responses</h3></div><button id="closeYoutubeNativeResponseDialogBtn" class="secondary" type="button">Close</button></div>
-          <div class="native-response-fields">
-            <div class="native-response-field"><label class="prompt-label" for="youtubeNativeCommandsEnabled">Command Status</label><label class="inline-check"><input id="youtubeNativeCommandsEnabled" type="checkbox" checked> Enabled</label></div>
-            <div class="native-response-field"><label class="prompt-label" for="youtubeNativeCommandsResponse">Response</label><textarea id="youtubeNativeCommandsResponse" maxlength="200" rows="3" placeholder="YouTube commands response"></textarea><div class="detail">Sent when a viewer uses <code>!commands</code>.</div></div>
+          <div class="custom-dialog-header">
+            <div>
+              <h3>!commands Responses</h3>
+            </div>
+            <button id="closeYoutubeNativeResponseDialogBtn" class="secondary" type="button">Close</button>
           </div>
-          <div class="custom-editor-actions"><button id="saveYoutubeNativeBtn" type="button">Save Responses</button><button id="resetYoutubeNativeBtn" class="secondary" type="button">Reset Command to Default</button></div>
+          <div class="native-response-fields">
+            <div class="native-response-field">
+              <label class="prompt-label" for="youtubeNativeCommandsEnabled">Command Status</label>
+              <label class="inline-check"><input id="youtubeNativeCommandsEnabled" type="checkbox" checked> Enabled</label>
+            </div>
+            <div class="native-response-field">
+              <label class="prompt-label" for="youtubeNativeCommandsResponse">Response</label>
+              <textarea id="youtubeNativeCommandsResponse" maxlength="200" rows="3" placeholder="YouTube commands response"></textarea>
+              <div class="detail">Sent when a viewer uses <code>!commands</code>.</div>
+            </div>
+          </div>
+          <div class="custom-editor-actions">
+            <button id="saveYoutubeNativeBtn" type="button">Save Responses</button>
+            <button id="resetYoutubeNativeBtn" class="secondary" type="button">Reset Command to Default</button>
+          </div>
           <div id="youtubeNativeMsg" class="detail"></div>
         </dialog>
       </div>
 
-      <dialog id="youtubeCommandDialog" class="custom-command-dialog">
-        <div class="custom-command-dialog-inner"><div class="custom-dialog-heading"><h3 id="youtubeCommandDialogTitle">YouTube Command</h3><button id="closeYoutubeCommandDialogBtn" class="secondary" type="button">Close</button></div>
-          <input id="youtubeCommandId" type="hidden">
-          <label class="prompt-label">Name</label><input id="youtubeCommandName" maxlength="80">
-          <label class="prompt-label">Trigger</label><input id="youtubeCommandTrigger" maxlength="50" placeholder="!discord">
-          <label class="prompt-label">Public Description</label><input id="youtubeCommandDescription" maxlength="300">
-          <label class="prompt-label">Responses <span class="detail">one per line, max 200 characters each</span></label><textarea id="youtubeCommandResponses" rows="6" maxlength="5025"></textarea>
-          <div class="form-grid"><label>User Level<select id="youtubeCommandUserLevel"><option value="everyone">Everyone</option><option value="member">Member</option><option value="moderator">Moderator</option><option value="owner">Owner</option></select></label><label>Cooldown (seconds)<input id="youtubeCommandCooldown" type="number" min="0" max="86400" value="5"></label><label>Probability %<input id="youtubeCommandProbability" type="number" min="0" max="100" value="100"></label><label>Response Delay (seconds)<input id="youtubeCommandDelay" type="number" min="0" max="30" step="0.5" value="0"></label></div>
-          <label class="inline-check"><input id="youtubeCommandAvoidRepeat" type="checkbox"> Avoid immediate response repeat</label><label class="inline-check"><input id="youtubeCommandEnabled" type="checkbox" checked> Enabled</label>
-          <div class="modal-actions"><button id="deleteYoutubeCommandBtn" class="danger" type="button">Delete</button><button id="saveYoutubeCommandBtn" type="button">Save Command</button></div><div id="youtubeCommandDialogMsg" class="detail"></div>
+      <dialog id="youtubeCommandDialog" class="custom-command-editor entity-editor-dialog">
+        <div class="custom-editor-header">
+          <h3 id="youtubeCommandDialogTitle">Add Custom Command</h3>
+          <div class="custom-editor-header-actions">
+            <label class="inline-check custom-enabled-check"><input id="youtubeCommandEnabled" type="checkbox" checked> Enabled</label>
+            <button id="closeYoutubeCommandDialogBtn" class="secondary" type="button">Close</button>
+          </div>
+        </div>
+        <input id="youtubeCommandId" type="hidden">
+
+        <div class="custom-editor-block">
+          <label class="prompt-label" for="youtubeCommandName">Name</label>
+          <input id="youtubeCommandName" type="text" maxlength="80" placeholder="Example: Discord">
+          <label class="prompt-label" for="youtubeCommandDescription">Public Description <span class="detail">(optional)</span></label>
+          <textarea id="youtubeCommandDescription" rows="3" maxlength="300" placeholder="Shown on the public commands page."></textarea>
+          <div id="youtubeCommandDescriptionCount" class="detail">0/300 characters</div>
+        </div>
+
+        <div class="custom-editor-block">
+          <div class="custom-trigger-heading">
+            <strong>Triggers</strong>
+            <button id="addYoutubeCommandTriggerBtn" class="secondary" type="button">Add Trigger</button>
+          </div>
+          <div id="youtubeCommandTriggerHelp" class="detail">0/25 triggers</div>
+          <div id="youtubeCommandTriggers" class="custom-trigger-list"></div>
+          <div id="youtubeCommandTriggerMsg" class="detail custom-field-message"></div>
+        </div>
+
+        <div class="custom-editor-block">
+          <strong class="custom-block-title">Command Settings</strong>
+          <div class="custom-command-form-grid">
+            <div>
+              <label class="prompt-label" for="youtubeCommandUserLevel">User Level</label>
+              <select id="youtubeCommandUserLevel"><option value="everyone">Everyone</option><option value="member">Member</option><option value="moderator">Moderator</option><option value="owner">Owner</option></select>
+            </div>
+            <div>
+              <label class="prompt-label" for="youtubeCommandProbability">Probability (%)</label>
+              <input id="youtubeCommandProbability" type="number" min="0" max="100" step="0.01" value="100">
+            </div>
+            <div>
+              <label class="prompt-label" for="youtubeCommandCooldown">Cooldown</label>
+              <div class="duration-field"><input id="youtubeCommandCooldown" type="number" min="0" max="86400" step="1" value="5"><span class="duration-unit">seconds</span></div>
+            </div>
+            <div>
+              <label class="prompt-label" for="youtubeCommandDelay">Delay</label>
+              <div class="duration-field"><input id="youtubeCommandDelay" type="number" min="0" max="30" step="0.5" value="0"><span class="duration-unit">seconds</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="custom-editor-block">
+          <div class="custom-response-heading"><strong>Responses</strong></div>
+          <div class="custom-response-mode-wrap">
+            <label class="prompt-label" for="youtubeCommandResponseMode">Mode</label>
+            <select id="youtubeCommandResponseMode"><option value="equal">Equal Odds</option><option value="weighted">Specified Weight</option><option value="all">All Responses (In Order)</option></select>
+            <div id="youtubeCommandResponseModeHelp" class="detail"></div>
+            <div id="youtubeCommandInterResponseDelayWrap" class="command-sequence-delay" hidden>
+              <label class="prompt-label" for="youtubeCommandInterResponseDelay">Delay between responses (seconds)</label>
+              <input id="youtubeCommandInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
+              <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
+            </div>
+            <label id="youtubeCommandAvoidRepeatWrap" class="inline-check" hidden><input id="youtubeCommandAvoidRepeat" type="checkbox"> Skip the last response used</label>
+          </div>
+          <div id="youtubeCommandResponses"></div>
+          <div class="custom-response-bottom-actions">
+            <button id="showYoutubeCommandVariablesBtn" class="secondary" type="button">Variables</button>
+            <button id="addYoutubeCommandResponseBtn" class="secondary" type="button">Add Response</button>
+          </div>
+          <div id="youtubeCommandResponsesMsg" class="detail custom-field-message"></div>
+        </div>
+
+        <div class="custom-editor-actions">
+          <button id="saveYoutubeCommandBtn" type="button">Save Command</button>
+          <button id="cancelYoutubeCommandDialogBtn" class="secondary" type="button">Cancel</button>
+        </div>
+        <div id="youtubeCommandDialogMsg" class="detail"></div>
+      </dialog>
+
+      <dialog id="youtubeCommandVariablesDialog" class="custom-variables-dialog">
+        <div class="custom-dialog-header">
+          <h3>Available Variables</h3>
+          <button id="closeYoutubeCommandVariablesBtn" class="secondary" type="button" aria-label="Close YouTube command variables">Close</button>
+        </div>
+        <div class="custom-variable-help-body">
+          <div class="custom-variable-row"><code>$(user)</code><div class="detail">Viewer who triggered the command.</div></div>
+          <div class="custom-variable-row"><code>$(touser)</code><div class="detail">First argument after the trigger; falls back to the triggering viewer when no argument is supplied.</div></div>
+          <div class="custom-variable-row"><code>$(query)</code><div class="detail">Everything after the trigger.</div></div>
+          <div class="custom-variable-row"><code>$(count)</code><div class="detail">Persistent command counter after a successful trigger.</div></div>
+          <div class="custom-variable-row"><code>$(counter)</code><div class="detail">Alias of $(count); returns the same persistent numeric counter.</div></div>
+          <div class="custom-variable-row"><code>$(random MIN MAX)</code><div class="detail">Random whole number from MIN through MAX, inclusive.</div></div>
+          <div class="custom-variable-row"><code>$(randomuser)</code><div class="detail">Random recent/current YouTube chatter known to the active chat worker.</div></div>
+          <div class="custom-variable-note detail">Each YouTube response supports up to 200 characters.</div>
         </div>
       </dialog>
 
-      <dialog id="youtubeTimerDialog" class="custom-command-dialog">
-        <div class="custom-command-dialog-inner"><div class="custom-dialog-heading"><h3 id="youtubeTimerDialogTitle">YouTube Timer</h3><button id="closeYoutubeTimerDialogBtn" class="secondary" type="button">Close</button></div>
-          <input id="youtubeTimerId" type="hidden"><label class="prompt-label">Name</label><input id="youtubeTimerName" maxlength="80"><label class="prompt-label">Responses <span class="detail">one per line, max 200 characters each</span></label><textarea id="youtubeTimerResponses" rows="6" maxlength="5025"></textarea>
-          <div class="form-grid"><label>Interval (minutes)<input id="youtubeTimerIntervalMinutes" type="number" min="10" max="1440" value="15"></label><label>First Post Delay (minutes)<input id="youtubeTimerStartDelayMinutes" type="number" min="0" max="1440" value="15"></label></div>
-          <label class="inline-check"><input id="youtubeTimerAvoidRepeat" type="checkbox"> Avoid immediate response repeat</label><label class="inline-check"><input id="youtubeTimerEnabled" type="checkbox" checked> Enabled</label>
-          <div class="modal-actions"><button id="deleteYoutubeTimerBtn" class="danger" type="button">Delete</button><button id="fireYoutubeTimerBtn" class="secondary" type="button">Fire Now</button><button id="saveYoutubeTimerBtn" type="button">Save Timer</button></div><div id="youtubeTimerDialogMsg" class="detail"></div>
-        </div>
-      </dialog>
+
+
     </div>
 
     <div id="youtubeOauthPanel" class="section-panel">
@@ -1290,8 +1424,129 @@
       <div class="oauth-grid">
         <div class="box"><div class="label">SqwertArmyBot OAuth</div><div id="youtubeOauthStatus" class="value warn">Checking...</div><div id="youtubeOauthDetail" class="detail"></div><div class="oauth-action"><button id="youtubeAuthorizeBtn" type="button">Authorize / Reauthorize YouTube Bot</button><button id="youtubeDisconnectBtn" class="secondary" type="button">Disconnect</button></div></div>
         <div class="box"><div class="label">YouTube Live Chats</div><div id="youtubeLiveStatus" class="value warn">Checking...</div><div id="youtubeLiveDetail" class="detail"></div><div class="oauth-action"><button id="youtubeRediscoverBtn" class="secondary" type="button">Discover Chats Now</button></div></div>
-        <div class="box wide"><div class="label">YouTube Bot Controls</div><div class="youtube-control-row"><label class="inline-check"><input id="youtubeBotEnabled" type="checkbox" checked> YouTube subsystem enabled</label><label class="inline-check"><input id="youtubeCommandsEnabled" type="checkbox" checked> Commands enabled</label><label class="inline-check"><input id="youtubeTimersEnabled" type="checkbox" checked> Timers enabled</label></div><button id="saveYoutubeControlsBtn" class="secondary" type="button">Save Controls</button><div class="detail">When Twitch is offline, the YouTube subsystem sleeps regardless of these settings.</div></div>
+        <div class="box wide"><div class="label">YouTube Bot Controls</div><div class="youtube-control-row"><label class="inline-check"><input id="youtubeBotEnabled" type="checkbox" checked> YouTube subsystem enabled</label><label class="inline-check"><input id="youtubeCommandsEnabled" type="checkbox" checked> YouTube commands engine + chat listening</label><label class="inline-check"><input id="youtubeTimersEnabled" type="checkbox" checked> Timers enabled</label></div><button id="saveYoutubeControlsBtn" class="secondary" type="button">Save Controls</button><div class="detail"><strong>Commands engine OFF</strong> disables both custom and native YouTube commands and shuts down StreamList chat listeners completely. Timers still send one-way messages to discovered live chats. Timers with Min Messages above 0 cannot advance while listening is off. When Twitch is offline, the entire YouTube subsystem sleeps.</div></div>
       </div><div id="youtubeOauthMsg" class="detail"></div>
+    </div>
+
+    <div id="generalSettingsPanel" class="section-panel">
+      <div class="section-intro">
+        <h3>General Settings</h3>
+        <div class="detail">Shared settings that can be reused across QwertBot features.</div>
+      </div>
+
+      <div class="custom-command-section discord-presence-section">
+        <div class="custom-command-header">
+          <div>
+            <h3>Discord Bot Presence</h3>
+            <div class="detail">Controls how SqwertArmyBot appears in Discord while QwertBot is active. This does not change Discord notification delivery or channel IDs.</div>
+          </div>
+          <div class="custom-command-header-actions">
+            <button id="refreshDiscordPresenceBtn" class="secondary" type="button">Refresh</button>
+          </div>
+        </div>
+        <div id="discordPresenceConnectionStatus" class="detail"></div>
+        <div id="discordPresenceResolvedPreview" class="detail"></div>
+        <div class="custom-command-form-grid">
+          <label>Discord Online State
+            <select id="discordPresenceStatus">
+              <option value="online">Online</option>
+              <option value="idle">Idle</option>
+              <option value="dnd">Do Not Disturb</option>
+              <option value="invisible">Invisible</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="detail"><b>When Twitch is LIVE</b></div>
+        <div class="custom-command-form-grid">
+          <label>Activity
+            <select id="discordPresenceLiveActivityType">
+              <option value="watching">Watching</option>
+              <option value="playing">Playing</option>
+              <option value="listening">Listening to</option>
+              <option value="competing">Competing in</option>
+              <option value="custom">Custom status (text only)</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label>Text / Template
+            <input id="discordPresenceLiveActivityText" type="text" maxlength="128" value="{category}" placeholder="{category}">
+          </label>
+        </div>
+
+        <div class="detail"><b>When Twitch is OFFLINE</b></div>
+        <div class="custom-command-form-grid">
+          <label>Activity
+            <select id="discordPresenceOfflineActivityType">
+              <option value="watching">Watching</option>
+              <option value="playing">Playing</option>
+              <option value="listening">Listening to</option>
+              <option value="competing">Competing in</option>
+              <option value="custom">Custom status (text only)</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label>Text / Template
+            <input id="discordPresenceOfflineActivityText" type="text" maxlength="128" value="GeneralQwert is offline" placeholder="GeneralQwert is offline">
+          </label>
+        </div>
+        <div class="detail">Templates support <code>{category}</code>, <code>{title}</code>, and <code>{streamer}</code> from QwertBot's existing Twitch stream state; no extra Twitch polling is added. <b>Custom status</b> shows text without Playing/Watching/etc. <b>None</b> shows no activity text at all. Invisible keeps the Gateway session connected but makes the bot appear offline.</div>
+        <div class="custom-editor-actions">
+          <button id="saveDiscordPresenceBtn" type="button">Save Discord Presence</button>
+          <div id="discordPresenceMsg" class="detail"></div>
+        </div>
+      </div>
+
+      <div class="custom-command-section advanced-filters-section">
+        <div class="custom-command-header">
+          <div>
+            <h3>Advanced Filters</h3>
+            <div class="detail">Create reusable stream rules, then assign a filter to Twitch timers, YouTube timers, or rotating pinned banners. The shared title/category context comes from Qwert's current Twitch stream, so this adds no extra YouTube polling.</div>
+          </div>
+          <div class="custom-command-header-actions">
+            <button id="refreshAdvancedFiltersBtn" class="secondary" type="button">Refresh</button>
+            <button id="addAdvancedFilterBtn" type="button">Add Filter</button>
+          </div>
+        </div>
+        <div class="detail advanced-filter-help">Rules are capitalization- and accent-insensitive, so <b>pokemon</b> matches <b>Pokémon</b>. Groups act like parentheses; use the AND/OR dropdowns between rules and groups to control the logic.</div>
+        <div id="advancedFiltersCurrentStream" class="detail advanced-filter-current-stream"></div>
+        <div id="advancedFiltersMsg" class="detail"></div>
+        <div id="advancedFilterList" class="custom-command-list"></div>
+      </div>
+
+      <dialog id="advancedFilterEditor" class="custom-command-editor entity-editor-dialog advanced-filter-editor-dialog">
+        <div class="custom-editor-header">
+          <h3 id="advancedFilterEditorTitle">Add Advanced Filter</h3>
+          <div class="custom-editor-header-actions">
+            <button id="closeAdvancedFilterEditorBtn" class="secondary" type="button">Close</button>
+          </div>
+        </div>
+
+        <div class="custom-editor-block">
+          <label class="prompt-label" for="advancedFilterName">Filter Name</label>
+          <input id="advancedFilterName" type="text" maxlength="80" placeholder="Example: Pokémon Kaizo">
+        </div>
+
+        <div class="custom-editor-block">
+          <div class="advanced-filter-builder-heading">
+            <div>
+              <strong class="custom-block-title">Rules</strong>
+              <div class="detail">Each group contains one or more stream-title/category rules. Choose AND or OR in the separator between each rule and group.</div>
+            </div>
+            <div id="advancedFilterBuilderCount" class="detail"></div>
+          </div>
+          <div id="advancedFilterGroups" class="advanced-filter-groups"></div>
+          <div class="advanced-filter-add-group-row">
+            <button id="addAdvancedFilterGroupBtn" class="secondary" type="button">+ Add Group</button>
+          </div>
+        </div>
+
+        <div class="custom-editor-actions">
+          <button id="saveAdvancedFilterBtn" type="button">Save Filter</button>
+          <button id="cancelAdvancedFilterBtn" class="secondary" type="button">Cancel</button>
+          <div id="advancedFilterEditorMsg" class="detail"></div>
+        </div>
+      </dialog>
     </div>
 
     <div id="renderLogsPanel" class="section-panel">
@@ -1324,7 +1579,7 @@
           <div class="box"><div id="chatApiStatusLabel" class="label">Twitch Chat API / Bot Badge</div><div id="chatApiStatusBox" class="value warn">Checking...</div><div id="chatApiDetail" class="detail"></div></div>
           <div class="box"><div class="label">Core Services</div><div id="diagServices" class="value warn">Checking...</div><div id="diagServicesDetail" class="detail"></div></div>
           <div class="box"><div class="label">Gemini Queue</div><div id="diagGemini" class="value warn">Checking...</div><div id="diagGeminiDetail" class="detail"></div></div>
-          <div class="box"><div class="label">Gemini Requests (Last 60s)</div><div id="diagGeminiRequests" class="value warn">Checking...</div><div id="diagGeminiRequestsDetail" class="detail"></div></div>
+          <div class="box"><div class="label">Gemini Requests (Last 60s)</div><div id="diagGeminiRequests" class="value">Checking...</div><div id="diagGeminiRequestsDetail" class="detail"></div></div>
           <div class="box"><div class="label">Recap Model & Coverage</div><div id="diagRecapFlash" class="value warn">Checking...</div><div id="diagRecapFlashDetail" class="detail"></div></div>
           <div class="box"><div class="label">Tagged Questions</div><div id="diagTagged" class="value warn">Checking...</div><div id="diagTaggedDetail" class="detail"></div></div>
           <div class="box"><div class="label">Recap Engine</div><div id="diagRecap" class="value warn">Checking...</div><div id="diagRecapDetail" class="detail"></div></div>
@@ -1337,7 +1592,7 @@
           <div class="detail">YouTube live-chat connectivity, quota, and preflight controls.</div>
         </div>
         <div class="runtime-diagnostics-grid" aria-label="YouTube diagnostics">
-          <div class="box"><div class="label">YouTube Live Chats</div><div id="diagYoutubeChats" class="value warn">Checking...</div><div id="diagYoutubeChatsDetail" class="detail"></div></div>
+          <div class="box wide"><div class="label">YouTube Live Chats / StreamList</div><div id="diagYoutubeChats" class="value warn">Checking...</div><div id="diagYoutubeChatsDetail" class="detail"></div><div id="diagYoutubeWorkersDetail" class="detail"></div></div>
           <div class="box"><div class="label">YouTube API Quota</div><div id="diagYoutubeQuota" class="value warn">Checking...</div><div id="diagYoutubeQuotaDetail" class="detail"></div></div>
         </div>
 
@@ -1362,93 +1617,6 @@
     </div>
   </div>
 
-  <div id="readonlyCommandsPanel" class="readonly-commands-panel" hidden>
-    <h3>Commands &amp; Automation</h3>
-    <div class="subsection-nav readonly-command-tabs" role="tablist" aria-label="Public commands">
-      <button id="readonlyCustomCommandsTab" class="secondary active" type="button" aria-selected="true">Custom Commands</button>
-      <button id="readonlyNativeCommandsTab" class="secondary" type="button" aria-selected="false">Native Commands</button>
-    </div>
-    <div id="readonlyCustomCommandsView" class="subsection-view open">
-      <div class="custom-command-header readonly-list-header">
-        <div class="detail readonly-command-help">Viewer-accessible chat commands.</div>
-        <div class="custom-command-list-controls">
-          <label class="list-search-wrap" for="readonlyCustomCommandSearch">
-            <span class="sr-only">Search public custom commands</span>
-            <input id="readonlyCustomCommandSearch" class="list-search-input" type="search" placeholder="Search commands..." autocomplete="off" aria-label="Search public custom commands">
-          </label>
-          <label class="custom-command-sort-label" for="readonlyCustomCommandUserLevelFilter">User Level
-            <select id="readonlyCustomCommandUserLevelFilter" aria-label="Filter public custom commands by user level">
-              <option value="all">All Levels</option>
-              <option value="everyone">Everyone</option>
-              <option value="subscriber">Subscriber</option>
-              <option value="twitch_vip">VIP</option>
-            </select>
-          </label>
-          <label class="custom-command-sort-label" for="readonlyCustomCommandSort">Sort
-            <select id="readonlyCustomCommandSort" aria-label="Sort public custom commands">
-              <option value="name_asc">Name — A to Z</option>
-              <option value="name_desc">Name — Z to A</option>
-              <option value="cooldown_asc">Cooldown — lowest first</option>
-              <option value="cooldown_desc">Cooldown — highest first</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      <div id="readonlyCustomCommandList" class="custom-command-list"></div>
-      <div id="readonlyCustomCommandsMsg" class="detail"></div>
-      <div id="readonlyCustomCommandPagination" class="list-pagination" aria-label="Public custom command pagination">
-        <label class="list-page-size">Show
-          <select id="readonlyCustomCommandPageSize" aria-label="Public custom commands per page">
-            <option value="10">10</option><option value="25">25</option><option value="50">50</option>
-          </select>
-        </label>
-        <div id="readonlyCustomCommandPageLabel" class="list-page-label">Page 1 of 1</div>
-        <div class="list-page-buttons">
-          <button id="readonlyCustomCommandPrevPage" class="secondary" type="button" aria-label="Previous public custom command page">←</button>
-          <button id="readonlyCustomCommandNextPage" class="secondary" type="button" aria-label="Next public custom command page">→</button>
-        </div>
-      </div>
-    </div>
-    <div id="readonlyNativeCommandsView" class="subsection-view">
-      <div class="custom-command-header readonly-list-header">
-        <div class="detail readonly-command-help">Viewer-accessible built-in commands.</div>
-        <div class="custom-command-list-controls">
-          <label class="list-search-wrap" for="readonlyNativeCommandSearch">
-            <span class="sr-only">Search public native commands</span>
-            <input id="readonlyNativeCommandSearch" class="list-search-input" type="search" placeholder="Search commands..." autocomplete="off" aria-label="Search public native commands">
-          </label>
-          <label class="custom-command-sort-label" for="readonlyNativeCommandUserLevelFilter">User Level
-            <select id="readonlyNativeCommandUserLevelFilter" aria-label="Filter public native commands by user level">
-              <option value="all">All Levels</option>
-              <option value="everyone">Everyone</option>
-              <option value="subscriber">Subscriber</option>
-              <option value="twitch_vip">VIP</option>
-            </select>
-          </label>
-          <label class="custom-command-sort-label" for="readonlyNativeCommandSort">Sort
-            <select id="readonlyNativeCommandSort" aria-label="Sort public native commands">
-              <option value="name_asc">Name — A to Z</option>
-              <option value="name_desc">Name — Z to A</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      <div id="readonlyNativeCommandList" class="native-command-list"></div>
-      <div id="readonlyNativeCommandsMsg" class="detail"></div>
-      <div id="readonlyNativeCommandPagination" class="list-pagination" aria-label="Public native command pagination">
-        <label class="list-page-size">Show
-          <select id="readonlyNativeCommandPageSize" aria-label="Public native commands per page">
-            <option value="10">10</option><option value="25">25</option><option value="50">50</option>
-          </select>
-        </label>
-        <div id="readonlyNativeCommandPageLabel" class="list-page-label">Page 1 of 1</div>
-        <div class="list-page-buttons">
-          <button id="readonlyNativeCommandPrevPage" class="secondary" type="button" aria-label="Previous public native command page">←</button>
-          <button id="readonlyNativeCommandNextPage" class="secondary" type="button" aria-label="Next public native command page">→</button>
-        </div>
-      </div>
-    </div>
-  </div>
 </div>
 
 <div id="qwertSecretModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="qwertSecretTitle">

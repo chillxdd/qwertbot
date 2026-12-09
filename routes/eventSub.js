@@ -386,7 +386,7 @@ function formatEventSubForRecap(type, event) {
   }
 }
 
-function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, channelName = process.env.TWITCH_CHANNEL || '' }) {
+function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, getVipManager, channelName = process.env.TWITCH_CHANNEL || '' }) {
   const namespace = String(channelName).toLowerCase();
   const redemptionRecapFilter = createRedemptionRecapFilter();
   const subscriptionRecapFilter = createSubscriptionRecapFilter();
@@ -479,7 +479,16 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
       }
       if (messageType !== 'notification') return res.sendStatus(204);
       const timestamp = Date.parse(req.get('Twitch-Eventsub-Message-Timestamp') || '');
-      await inbox.accept(messageId, { type: req.body?.subscription?.type || '', event: req.body?.event || {},
+      const type = req.body?.subscription?.type || '';
+      const event = req.body?.event || {};
+      if (type === 'channel.channel_points_custom_reward_redemption.add' ||
+          type === 'channel.channel_points_custom_reward_redemption.update') {
+        // Database-only acceptance happens before acknowledging Twitch and before
+        // the recap inbox's stream/age filters. VIP obligations survive a stream
+        // ending, downtime, or a standby instance receiving this webhook.
+        await getVipManager?.()?.acceptRedemption(event);
+      }
+      await inbox.accept(messageId, { type, event,
         timestamp: Number.isFinite(timestamp) ? timestamp : Date.now() });
       noteEventReceived();
       // The event is durable now. No slow Gemini/Twitch work runs on this request.

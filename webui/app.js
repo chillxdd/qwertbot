@@ -13,6 +13,7 @@ import { initRenderLogsSection } from './sections/renderLogs.js';
 import { initYoutubeSection } from './sections/youtube.js';
 import { initAdvancedFiltersSection } from './sections/advancedFilters.js';
 import { initDiscordPresenceSection } from './sections/discordPresence.js';
+import { initVipsSection } from './sections/vips.js';
 
 let loggedIn = false;
 let config = { channelName: 'generalqwert', maxStreamLoreLength: 12000 };
@@ -59,6 +60,7 @@ const automation = initAutomationSection({ $, postJson });
 const oauth = initOauthSection({ $, postJson });
 const renderLogs = initRenderLogsSection({ $, postJson });
 const youtube = initYoutubeSection({ $, esc, postJson, advancedFilters });
+const vips = initVipsSection({ $, esc, onOpenConnections: () => showPlatform('diagnostics', 'oauthTab') });
 void messaging;
 const reliability = initReliabilitySection({ $, postJson, isLoggedIn: () => loggedIn, onResolved: () => status() });
 let statusLoading = false;
@@ -116,7 +118,7 @@ async function status() {
           ? 'Outgoing messages use the broadcaster account as the sender; Twitch does not show the Chat Bot badge for the channel broadcaster.'
           : 'Outgoing bot messages use Twitch Send Chat Message API + App Access Token.'
         : (!botReady || !broadcasterReady
-          ? singleAccountMode ? 'Complete the combined OAuth grant in OAuth Management' : 'Complete both OAuth grants in OAuth Management'
+          ? singleAccountMode ? 'Complete the combined OAuth grant in Diagnostics → Twitch OAuth.' : 'Complete both OAuth grants in Diagnostics → Twitch OAuth.'
           : 'OAuth grants are present, but Twitch Chat API is not ready. Check Diagnostics.'))
       : '';
 
@@ -408,6 +410,7 @@ async function showAuthenticatedUi({ loadLore = true } = {}) {
   await messaging.loadPrompt();
   await automation.loadSettings();
   await status();
+  applyRequestedSection();
   // Load the Twitch embed only after the login overlay is gone and the dashboard layout is stable.
   requestAnimationFrame(() => requestAnimationFrame(ensureTwitchChatLoaded));
 }
@@ -415,6 +418,7 @@ async function showAuthenticatedUi({ loadLore = true } = {}) {
 function showLogin(message = '') {
   loggedIn = false;
   renderLogs.onVisibilityChange(false);
+  vips.onVisibilityChange(false);
   $('protected').style.display = 'none';
   $('logoutBtn').hidden = true;
   $('login').style.display = 'block';
@@ -540,19 +544,24 @@ const twitchSections = {
   customCommandsTab: 'customCommandsPanel',
   messagingTab: 'messagingPanel',
   loreTab: 'lorePanel',
-  oauthTab: 'oauthPanel'
+  vipTab: 'vipPanel'
 };
 const youtubeSections = {
-  youtubeAutomationTab: 'youtubeAutomationPanel',
+  youtubeAutomationTab: 'youtubeAutomationPanel'
+};
+const diagnosticsSections = {
+  diagnosticsHealthTab: 'renderLogsPanel',
+  oauthTab: 'oauthPanel',
   youtubeOauthTab: 'youtubeOauthPanel'
 };
-const allSectionPanels = [...Object.values(twitchSections), ...Object.values(youtubeSections), 'generalSettingsPanel', 'renderLogsPanel'];
+const allSectionPanels = [...Object.values(twitchSections), ...Object.values(youtubeSections), ...Object.values(diagnosticsSections), 'generalSettingsPanel'];
 
 function closeAllDashboardSections() {
   allSectionPanels.forEach((panelId) => $(panelId)?.classList.remove('open'));
-  [...Object.keys(twitchSections), ...Object.keys(youtubeSections)].forEach((tabId) => {
+  [...Object.keys(twitchSections), ...Object.keys(youtubeSections), ...Object.keys(diagnosticsSections)].forEach((tabId) => {
     $(tabId)?.classList.remove('active');
     $(tabId)?.setAttribute('aria-expanded', 'false');
+    $(tabId)?.setAttribute('aria-selected', 'false');
   });
   customCommands.onVisibilityChange(false);
   timers.onVisibilityChange(false);
@@ -564,26 +573,38 @@ function closeAllDashboardSections() {
   youtube.onAutomationVisibilityChange(false);
   youtube.onOauthVisibilityChange(false);
   youtube.onDiagnosticsVisibilityChange(false);
+  vips.onVisibilityChange(false);
 }
 
 function openSubsection(tabId, group) {
-  const map = group === 'youtube' ? youtubeSections : twitchSections;
+  const map = group === 'youtube' ? youtubeSections : group === 'diagnostics' ? diagnosticsSections : twitchSections;
   const panelId = map[tabId];
   if (!panelId) return;
   closeAllDashboardSections();
   $(panelId).classList.add('open');
   $(tabId).classList.add('active');
   $(tabId).setAttribute('aria-expanded', 'true');
+  $(tabId).setAttribute('aria-selected', 'true');
   if (panelId === 'customCommandsPanel') selectCommandsView('commands');
   if (panelId === 'lorePanel') lore.selectMemoryView('lore');
   if (panelId === 'youtubeAutomationPanel') youtube.onAutomationVisibilityChange(true);
   if (panelId === 'youtubeOauthPanel') youtube.onOauthVisibilityChange(true);
+  if (panelId === 'oauthPanel') void status();
+  if (panelId === 'vipPanel') vips.onVisibilityChange(true);
+  if (panelId === 'renderLogsPanel') {
+    renderLogs.onVisibilityChange(true);
+    youtube.onDiagnosticsVisibilityChange(true);
+  }
 }
 
 function showPlatform(platform, preferredTab = null) {
-  for (const id of ['twitchTab', 'youtubeTab', 'generalTab', 'diagnosticsTab']) $(id).classList.toggle('active', id === `${platform}Tab`);
+  for (const id of ['twitchTab', 'youtubeTab', 'generalTab', 'diagnosticsTab']) {
+    $(id).classList.toggle('active', id === `${platform}Tab`);
+    $(id).setAttribute('aria-selected', String(id === `${platform}Tab`));
+  }
   $('twitchSubNav').hidden = platform !== 'twitch';
   $('youtubeSubNav').hidden = platform !== 'youtube';
+  $('diagnosticsSubNav').hidden = platform !== 'diagnostics';
   closeAllDashboardSections();
   if (platform === 'twitch') openSubsection(preferredTab && twitchSections[preferredTab] ? preferredTab : 'customCommandsTab', 'twitch');
   else if (platform === 'youtube') openSubsection(preferredTab && youtubeSections[preferredTab] ? preferredTab : 'youtubeAutomationTab', 'youtube');
@@ -591,24 +612,31 @@ function showPlatform(platform, preferredTab = null) {
     $('generalSettingsPanel').classList.add('open');
     discordPresence.onVisibilityChange(true);
     advancedFilters.onVisibilityChange(true);
-  } else if (platform === 'diagnostics') {
-    $('renderLogsPanel').classList.add('open');
-    renderLogs.onVisibilityChange(true);
-    youtube.onDiagnosticsVisibilityChange(true);
-  }
+  } else if (platform === 'diagnostics') openSubsection(preferredTab && diagnosticsSections[preferredTab] ? preferredTab : 'diagnosticsHealthTab', 'diagnostics');
 }
 
 Object.keys(twitchSections).forEach((tabId) => { $(tabId).onclick = () => openSubsection(tabId, 'twitch'); });
 Object.keys(youtubeSections).forEach((tabId) => { $(tabId).onclick = () => openSubsection(tabId, 'youtube'); });
+Object.keys(diagnosticsSections).forEach((tabId) => { $(tabId).onclick = () => openSubsection(tabId, 'diagnostics'); });
 $('twitchTab').onclick = () => showPlatform('twitch');
 $('youtubeTab').onclick = () => showPlatform('youtube');
 $('generalTab').onclick = () => showPlatform('general');
 $('diagnosticsTab').onclick = () => showPlatform('diagnostics');
 
-await restoreSession();
-if (loggedIn && new URLSearchParams(location.search).get('youtube_oauth') === 'success') {
-  showPlatform('youtube', 'youtubeOauthTab');
-  $('youtubeOauthMsg').textContent = 'YouTube OAuth connected successfully.';
-  history.replaceState({}, '', location.pathname);
+function applyRequestedSection() {
+  if (!loggedIn) return;
+  const query = new URLSearchParams(location.search);
+  const youtubeConnected = query.get('youtube_oauth') === 'success';
+  const requested = query.get('section');
+  if (youtubeConnected || requested === 'youtube-oauth') showPlatform('diagnostics', 'youtubeOauthTab');
+  else if (requested === 'twitch-oauth' || requested === 'oauth') showPlatform('diagnostics', 'oauthTab');
+  else if (requested === 'vips') showPlatform('twitch', 'vipTab');
+  else return;
+  if (youtubeConnected) $('youtubeOauthMsg').textContent = 'YouTube OAuth connected successfully.';
+  query.delete('youtube_oauth');
+  query.delete('section');
+  history.replaceState({}, '', `${location.pathname}${query.size ? `?${query}` : ''}${location.hash}`);
 }
+await restoreSession();
+applyRequestedSection();
 setInterval(status, 15000);
