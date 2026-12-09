@@ -1,6 +1,7 @@
 const operationContext = require('./reliability/context');
 const ViewerProfile = require('../models/ViewerProfile');
 const ViewerProfileSettings = require('../models/ViewerProfileSettings');
+const { buildViewerLearningGroups, selectRelevantObservations } = require('./loreLearningContext');
 const { containsPromptInjectionLanguage } = require('./promptSecurity');
 const {
   normalizeChatRecords,
@@ -1007,62 +1008,70 @@ function findSimilarFact(facts, text, kind = '') {
 async function getViewerLearningContext(channelName, chatLogs = []) {
   const channel = normalizeChannelName(channelName);
   if (!channel) return {};
-  const index = buildParticipantCounts(chatLogs);
-  const participants = index.participants
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 40);
-  if (!participants.length) return {};
-
-  const userIds = participants.map((item) => item.identity.userId).filter(Boolean);
-  const usernames = participants.map((item) => item.username).filter(Boolean);
+  // Use the same selection as the learner, not a separate activity-only top 40.
+  const groups = buildViewerLearningGroups(chatLogs);
+  if (!groups.length) return {};
+  const userIds = groups.map((group) => group.twitchUserId).filter(Boolean);
+  const usernames = groups.map((group) => group.username).filter(Boolean);
   const identityClauses = [];
   if (userIds.length) identityClauses.push({ twitchUserId: { $in: userIds } });
   if (usernames.length) identityClauses.push({ username: { $in: usernames } });
   if (!identityClauses.length) return {};
 
-  const docs = await ViewerProfile.find({
+  const docs = await ViewerProfile.find({ channelName: channel, $or: identityClauses }).lean();
+  // Reply context may contain speakers outside the selected forty. Fetch only
+  // identity markers for opted-out / learning-disabled participants, not facts.
+  const participants = buildParticipantCounts(chatLogs).participants;
+  const allIds = participants.map((item) => item.identity.userId).filter(Boolean);
+  const allNames = participants.map((item) => item.username).filter(Boolean);
+  const blocked = await ViewerProfile.find({
     channelName: channel,
-    $or: identityClauses,
-    optedOut: { $ne: true },
-    learningEnabled: { $ne: false }
-  }).lean();
+    $and: [
+      { $or: [{ twitchUserId: { $in: allIds } }, { username: { $in: allNames } }] },
+      { $or: [{ optedOut: true }, { learningEnabled: false }] }
+    ]
+  }).select('username twitchUserId optedOut learningEnabled').lean();
 
-  const context = {};
-  for (const doc of docs) {
-    const facts = (Array.isArray(doc?.facts) ? doc.facts : [])
-      .filter((fact) => fact?.source !== 'deterministic' && String(fact?.text || '').trim())
-      .sort((a, b) => new Date(b.lastObservedAt || b.firstObservedAt || 0).getTime() - new Date(a.lastObservedAt || a.firstObservedAt || 0).getTime())
-      .slice(0, 12)
-      .map((fact) => ({
-        id: String(fact._id || ''),
-        text: normalizeFactText(fact.text),
-        kind: ['fact', 'preference', 'habit', 'behavior'].includes(fact.kind) ? fact.kind : 'fact',
-        confidence: normalizeConfidence(fact.confidence),
-        evidenceCount: Math.max(1, Number(fact.evidenceCount || 1)),
-        supportingWindowCount: Math.max(1, Number(fact.supportingWindowCount || 1)),
-        contradictionCount: Math.max(0, Number(fact.contradictionCount || 0)),
-        approvalStatus: inferFactApprovalStatus(fact),
-        enabled: inferFactApprovalStatus(fact) === 'approved' && fact.enabled !== false,
-        revisionProposal: serializeRevisionProposal(fact.revisionProposal, { includeKind: true }),
-        lastObservedAt: fact.lastObservedAt || fact.firstObservedAt || null
-      }));
-    const profileIdentity = normalizeSourceIdentity({
-      userId: doc.twitchUserId || '',
-      login: doc.username || '',
-      displayName: doc.displayName || doc.username || '',
-      aliases: doc.aliases || []
-    });
-    const entry = {
-      viewerId: sourceIdentityKey(profileIdentity),
-      twitchUserId: profileIdentity.userId,
-      username: profileIdentity.login,
-      displayName: profileIdentity.displayName,
-      aliases: profileIdentity.aliases,
-      facts
-    };
+  const context = Object.create(null);
+  const putEntry = (entry) => {
     for (const key of [entry.viewerId, entry.username, entry.twitchUserId ? `uid:${entry.twitchUserId}` : '', entry.username ? `login:${entry.username}` : ''].filter(Boolean)) {
-      context[key] = entry;
+      // Never replace a blocked marker with a learning-enabled profile.
+      if (context[key]?.learningBlocked !== true || entry.learningBlocked === true) context[key] = entry;
     }
+  };
+  for (const doc of [...docs, ...blocked]) {
+    const profileIdentity = normalizeSourceIdentity({
+      userId: doc.twitchUserId || '', login: doc.username || '',
+      displayName: doc.displayName || doc.username || '', aliases: doc.aliases || []
+    });
+    const learningBlocked = doc.optedOut === true || doc.learningEnabled === false;
+    const entry = {
+      viewerId: sourceIdentityKey(profileIdentity), twitchUserId: profileIdentity.userId,
+      username: profileIdentity.login, learningBlocked, facts: []
+    };
+    if (!learningBlocked) {
+      const group = groups.find((item) => item.twitchUserId && item.twitchUserId === entry.twitchUserId)
+        || groups.find((item) => item.username === entry.username && (!item.twitchUserId || !entry.twitchUserId || item.twitchUserId === entry.twitchUserId));
+      if (!group) continue;
+      const facts = (Array.isArray(doc.facts) ? doc.facts : [])
+        .filter((fact) => fact?.source !== 'deterministic' && String(fact?.text || '').trim())
+        .map((fact) => ({
+          id: String(fact._id || ''), text: normalizeFactText(fact.text),
+          kind: ['fact', 'preference', 'habit', 'behavior'].includes(fact.kind) ? fact.kind : 'fact',
+          confidence: normalizeConfidence(fact.confidence),
+          evidenceCount: Math.max(1, Number(fact.evidenceCount || 1)),
+          supportingWindowCount: Math.max(1, Number(fact.supportingWindowCount || 1)),
+          contradictionCount: Math.max(0, Number(fact.contradictionCount || 0)),
+          approvalStatus: inferFactApprovalStatus(fact),
+          enabled: inferFactApprovalStatus(fact) === 'approved' && fact.enabled !== false,
+          revisionProposal: serializeRevisionProposal(fact.revisionProposal, { includeKind: true }),
+          lastObservedAt: fact.lastObservedAt || fact.firstObservedAt || null
+        }));
+      entry.displayName = profileIdentity.displayName;
+      entry.aliases = profileIdentity.aliases;
+      entry.facts = selectRelevantObservations(facts, group.messages.join('\n'), 12);
+    }
+    putEntry(entry);
   }
   return context;
 }
@@ -1370,11 +1379,12 @@ async function getRelevantViewerProfiles(channelName, question, limit = 4, optio
     .map((item) => serializeProfile(item.profile));
 }
 
-function formatViewerProfilesForPrompt(profiles = []) {
+function formatViewerProfilesForPrompt(profiles = [], question = '') {
   const active = Array.isArray(profiles) ? profiles : [];
   if (!active.length) return '';
   return active.map((profile) => {
-    const facts = (profile.facts || []).filter((fact) => inferFactApprovalStatus(fact) === 'approved' && fact.enabled !== false).slice(0, 20);
+    const approvedFacts = (profile.facts || []).filter((fact) => inferFactApprovalStatus(fact) === 'approved' && fact.enabled !== false);
+    const facts = question ? selectRelevantObservations(approvedFacts, question, 20) : approvedFacts.slice(0, 20);
     const commandUsage = (profile.commandUsage || []).map((entry) => {
       const total = Math.max(1, Number(entry.count || 1));
       const unrecognizedCount = Math.max(0, Number(entry.unrecognizedCount || 0));

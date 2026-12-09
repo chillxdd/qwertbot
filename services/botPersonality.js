@@ -887,7 +887,7 @@ function createBotPersonalityManager({
           recipientIdentity: relayMode ? profileRecipientIdentity : profileRequesterIdentity,
           excludeIdentities: sharedChatGuestIdentities
         });
-        viewerProfileContext = formatViewerProfilesForPrompt(relevantProfiles);
+        viewerProfileContext = formatViewerProfilesForPrompt(relevantProfiles, question);
       } catch (err) {
         console.error('[Tagged Questions] Could not load relevant viewer profiles:', err?.message || err);
       }
