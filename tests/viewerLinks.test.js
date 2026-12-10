@@ -302,3 +302,37 @@ test('the status page flags two independently linked identities without exposing
   await assert.rejects(f.confirm(token), { code: 'link_conflict' });
   assert.equal((await f.service.listLinks()).length, 2);
 });
+
+test('scope-free Twitch viewer tokens can omit scopes or return null without weakening identity verification', async () => {
+  for (const scopes of [undefined, null, []]) {
+    const f = fixture(); const token = await f.browser();
+    f.overrides['https://id.twitch.tv/oauth2/validate'] = () => f.response({ client_id: f.baseOptions.twitchClientId,
+      user_id: f.users.twitch.id, login: f.users.twitch.login, expires_in: 3600, ...(scopes === undefined ? {} : { scopes }) });
+    const user = await f.connect(token, 'twitch');
+    assert.equal(user.id, f.users.twitch.id);
+    assert.equal((await f.service.status(token)).twitch.id, f.users.twitch.id);
+    assert.ok(f.fetches.some((request) => request.url.endsWith('/helix/users')));
+  }
+});
+
+test('a scope-free app token or mismatched user is still rejected', async () => {
+  for (const patch of [{ user_id: undefined, login: undefined }, { user_id: '99999' }, { client_id: 'other-client' }, { expires_in: 0 }, { scopes: 'invalid' }, { scopes: [123] }]) {
+    const f = fixture(); const token = await f.browser();
+    f.overrides['https://id.twitch.tv/oauth2/validate'] = () => f.response({ client_id: f.baseOptions.twitchClientId,
+      user_id: f.users.twitch.id, login: f.users.twitch.login, expires_in: 3600, scopes: null, ...patch });
+    await assert.rejects(f.connect(token, 'twitch'), { code: 'identity_invalid' });
+    assert.equal((await f.service.status(token)).twitch, null);
+  }
+});
+
+test('failed OAuth requests identify the stage and HTTP status without exposing response bodies or credentials', async () => {
+  for (const [url, stage] of [['https://id.twitch.tv/oauth2/token', 'token_exchange'], ['https://id.twitch.tv/oauth2/validate', 'token_validation'], ['https://api.twitch.tv/helix/users', 'account_lookup']]) {
+    const f = fixture(); const token = await f.browser();
+    f.overrides[url] = () => f.response({ error: 'private-provider-response', access_token: 'private-token' }, 401);
+    await assert.rejects(f.connect(token, 'twitch'), (error) => {
+      assert.deepEqual(error.oauthDiagnostic, { stage, reason: 'http_error', httpStatus: 401 });
+      assert.doesNotMatch(JSON.stringify(error) + error.message, /private-provider-response|private-token|test-twitch-secret/);
+      return true;
+    });
+  }
+});

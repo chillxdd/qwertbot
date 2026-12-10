@@ -4,12 +4,14 @@ const path = require('node:path');
 
 const CALLBACK_ERRORS = new Set(['denied', 'session_expired', 'state_invalid', 'identity_invalid',
   'provider_unavailable', 'configuration_missing', 'unavailable', 'stale_review']);
+const DIAGNOSTIC_STAGES = new Set(['callback', 'token_exchange', 'token_validation', 'account_lookup']);
+const DIAGNOSTIC_REASONS = new Set(['network_error', 'http_error', 'invalid_json', 'invalid_token', 'client_mismatch', 'invalid_expiry', 'invalid_scopes', 'invalid_identity', 'identity_mismatch', 'issuer_mismatch', 'invalid_code']);
 const PUBLIC_ERRORS = new Set([...CALLBACK_ERRORS, 'provider_invalid', 'csrf_invalid', 'origin_invalid',
   'request_invalid', 'link_conflict', 'link_invalid', 'link_missing', 'link_forbidden']);
 function problem(code, message, status = 400) { return Object.assign(new Error(message), { code, status }); }
 
 function registerViewerLinkRoutes(app, { service, getDatabaseConnected, viewsDir,
-  canMutate = () => true } = {}) {
+  canMutate = () => true, logWarning = console.warn } = {}) {
   if (!service || typeof getDatabaseConnected !== 'function' || !viewsDir) throw new Error('Viewer link routes require a service, database status, and views directory.');
   function headers(res) {
     res.setHeader('Cache-Control', 'no-store');
@@ -110,6 +112,15 @@ function registerViewerLinkRoutes(app, { service, getDatabaseConnected, viewsDir
         return res.redirect(303, `/link-accounts?linked_provider=${provider}`);
       } catch (error) {
         const code = CALLBACK_ERRORS.has(error?.code) ? error.code : 'unavailable';
+        // Only allowlisted values, never raw provider messages or callback URLs.
+        // Public messages remain generic; Render logs show the exact failing stage.
+        if (code === 'identity_invalid' || code === 'provider_unavailable') {
+          const diagnostic = error?.oauthDiagnostic;
+          const stage = DIAGNOSTIC_STAGES.has(diagnostic?.stage) ? diagnostic.stage : 'unknown';
+          const reason = DIAGNOSTIC_REASONS.has(diagnostic?.reason) ? diagnostic.reason : 'unknown';
+          const status = Number.isInteger(diagnostic?.httpStatus) && diagnostic.httpStatus >= 100 && diagnostic.httpStatus <= 599 ? ` http=${diagnostic.httpStatus}` : '';
+          try { logWarning(`[Viewer OAuth] provider=${provider} stage=${stage} reason=${reason} error=${code}${status}`); } catch (_) { /* Logging cannot affect the callback. */ }
+        }
         return res.redirect(303, `/link-accounts?link_error=${code}`);
       }
     });

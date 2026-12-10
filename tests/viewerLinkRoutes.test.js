@@ -6,11 +6,11 @@ const { registerViewerLinkRoutes } = require('../routes/viewerLinks');
 const { fixture } = require('./viewerLinkFixtures');
 
 function harness(options = {}) {
-  const f = fixture(options); const routes = []; let jar = ''; let csrf = '';
+  const f = fixture(options); const routes = []; const warnings = []; let jar = ''; let csrf = '';
   let connected = true; let active = true;
   const app = Object.fromEntries(['get', 'post'].map((method) => [method, (path, handler) => routes.push({ method, path, handler })]));
   registerViewerLinkRoutes(app, { service: f.service, getDatabaseConnected: () => connected,
-    canMutate: () => active, viewsDir: '/workspace/test-views' });
+    canMutate: () => active, viewsDir: '/workspace/test-views', logWarning: (message) => warnings.push(message) });
   async function invoke(path, input = {}) {
     const route = routes.find((row) => row.path === path && (!input.method || row.method === input.method));
     if (!route) throw new Error(`No route ${path}`);
@@ -24,7 +24,7 @@ function harness(options = {}) {
     if (res.body?.csrfToken) csrf = res.body.csrfToken;
     return res;
   }
-  return { ...f, invoke, routes, cookie: () => jar, csrf: () => csrf,
+  return { ...f, invoke, routes, warnings, cookie: () => jar, csrf: () => csrf,
     setConnected: (value) => { connected = value; }, setActive: (value) => { active = value; } };
 }
 
@@ -145,4 +145,16 @@ test('unexpected database errors return a generic message without leaking privat
   const res = await f.invoke('/account-link/status', { headers: { cookie: `${f.service.cookieName}=${'a'.repeat(64)}` } });
   assert.equal(res.statusCode, 503); assert.equal(res.body.code, 'unavailable');
   assert.doesNotMatch(JSON.stringify(res.body), /secret-host|access_token|private/);
+});
+
+
+test('callback failures keep public errors generic and log only safe stage and status fields', async () => {
+  const f = harness(); await f.invoke('/account-link/status');
+  const start = await f.invoke('/account-link/start/:provider', { params: { provider: 'twitch' } });
+  const state = new URL(start.body.authorizationUrl).searchParams.get('state');
+  f.overrides['https://id.twitch.tv/oauth2/token'] = () => f.response({ message: 'provider-private-body' }, 400);
+  const result = await f.invoke('/auth/viewer/twitch/callback', { query: { state, code: 'sensitive-authorization-code' } });
+  assert.equal(result.location, '/link-accounts?link_error=identity_invalid');
+  assert.deepEqual(f.warnings, ['[Viewer OAuth] provider=twitch stage=token_exchange reason=http_error error=identity_invalid http=400']);
+  assert.doesNotMatch(JSON.stringify(f.warnings), /provider-private-body|sensitive-authorization-code|test-twitch-secret/);
 });

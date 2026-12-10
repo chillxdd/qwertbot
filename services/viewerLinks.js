@@ -14,6 +14,15 @@ const PROVIDERS = Object.freeze(['twitch', 'discord']);
 const CALLBACK_PATHS = Object.freeze({ twitch: '/auth/viewer/twitch/callback', discord: '/auth/viewer/discord/callback' });
 
 function problem(code, message, status = 400) { return Object.assign(new Error(message), { code, status }); }
+// Diagnostic fields are fixed labels and numeric HTTP statuses only. Never attach
+// the provider's response body, OAuth code, token, user identity or credentials.
+function oauthProblem(stage, reason, code, message, status = 400, httpStatus = null) {
+  return Object.assign(problem(code, message, status), { oauthDiagnostic: { stage, reason, httpStatus } });
+}
+function identityAt(stage, provider, raw) {
+  try { return identity(provider, raw); }
+  catch (_) { throw oauthProblem(stage, 'invalid_identity', 'identity_invalid', 'The provider did not return a valid account identity.'); }
+}
 function hash(value) { return createHash('sha256').update(String(value)).digest('hex'); }
 function same(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length > 512 || b.length > 512) return false;
@@ -172,53 +181,70 @@ function createViewerLinkService({ channelName, publicBaseUrl = process.env.PUBL
       ...(provider === 'twitch' ? { force_verify: 'true' } : { prompt: 'consent' }) });
     return { authorizationUrl: `${provider === 'twitch' ? 'https://id.twitch.tv/oauth2/authorize' : 'https://discord.com/oauth2/authorize'}?${params}` };
   }
-  async function requestJson(url, options = {}) {
+  async function requestJson(stage, url, options = {}) {
     let response;
     try {
       response = await fetchImpl(url, { ...options, redirect: 'error', timeoutMs: 15000, maxResponseBytes: 65536 });
-    } catch (_) { throw problem('provider_unavailable', 'The identity provider could not be reached. Connect again in a moment.', 503); }
-    if (!response?.ok) throw problem(response?.status === 429 || response?.status >= 500 ? 'provider_unavailable' : 'identity_invalid',
-      response?.status === 429 || response?.status >= 500 ? 'The identity provider is temporarily unavailable. Connect again in a moment.' : 'The identity provider could not verify this account. Connect again.',
-      response?.status === 429 || response?.status >= 500 ? 503 : 400);
+    } catch (_) { throw oauthProblem(stage, 'network_error', 'provider_unavailable', 'The identity provider could not be reached. Connect again in a moment.', 503); }
+    const httpStatus = Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599 ? response.status : null;
+    if (!response?.ok) {
+      const temporary = httpStatus === 429 || httpStatus >= 500;
+      throw oauthProblem(stage, 'http_error', temporary ? 'provider_unavailable' : 'identity_invalid',
+        temporary ? 'The identity provider is temporarily unavailable. Connect again in a moment.' : 'The identity provider could not verify this account. Connect again.',
+        temporary ? 503 : 400, httpStatus);
+    }
     try {
       const value = await response.json();
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('shape');
       return value;
-    } catch (_) { throw problem('identity_invalid', 'The identity provider returned an invalid response. Connect again.'); }
+    } catch (_) { throw oauthProblem(stage, 'invalid_json', 'identity_invalid', 'The identity provider returned an invalid response. Connect again.', 400, httpStatus); }
   }
   async function verifiedIdentity(provider, code, state) {
     const form = new URLSearchParams({ client_id: client[provider].id, client_secret: client[provider].secret,
       grant_type: 'authorization_code', code, redirect_uri: state.redirectUri, code_verifier: state.codeVerifier });
-    const result = await requestJson(provider === 'twitch' ? 'https://id.twitch.tv/oauth2/token' : 'https://discord.com/api/oauth2/token', {
+    const result = await requestJson('token_exchange', provider === 'twitch' ? 'https://id.twitch.tv/oauth2/token' : 'https://discord.com/api/oauth2/token', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form.toString() });
     // Tokens exist only in this invocation. They are never written to session,
     // account-link, broadcaster, or bot OAuth records, nor returned to the UI.
     const token = typeof result.access_token === 'string' ? result.access_token : '';
     if (!token || token.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(token) ||
       String(result.token_type || '').toLowerCase() !== 'bearer' || !Number.isFinite(Number(result.expires_in)) || !(Number(result.expires_in) > 0)) {
-      throw problem('identity_invalid', 'The identity provider did not return a valid user authorization.');
+      throw oauthProblem('token_exchange', 'invalid_token', 'identity_invalid', 'The identity provider did not return a valid user authorization.');
     }
     if (provider === 'twitch') {
-      const validation = await requestJson('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${token}` } });
-      if (validation.client_id !== client.twitch.id || !Array.isArray(validation.scopes) ||
-        !Number.isFinite(Number(validation.expires_in)) || !(Number(validation.expires_in) > 0)) {
-        throw problem('identity_invalid', 'Twitch authorization did not match this application.');
+      const validation = await requestJson('token_validation', 'https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${token}` } });
+      if (validation.client_id !== client.twitch.id) {
+        throw oauthProblem('token_validation', 'client_mismatch', 'identity_invalid', 'Twitch authorization did not match this application.');
       }
-      const validated = identity('twitch', { id: validation.user_id, login: validation.login });
-      const data = await requestJson('https://api.twitch.tv/helix/users', { headers: { Authorization: `Bearer ${token}`, 'Client-Id': client.twitch.id } });
-      if (!Array.isArray(data.data) || data.data.length !== 1) throw problem('identity_invalid', 'Twitch did not return one authenticated viewer.');
-      const user = identity('twitch', data.data[0]);
-      if (user.id !== validated.id || user.login !== validated.login) throw problem('identity_invalid', 'Twitch identity verification did not match.');
+      if (!Number.isFinite(Number(validation.expires_in)) || !(Number(validation.expires_in) > 0)) {
+        throw oauthProblem('token_validation', 'invalid_expiry', 'identity_invalid', 'Twitch authorization has an invalid expiry.');
+      }
+      // Viewer linking requests no Twitch scopes. A null or omitted scope list
+      // cannot invalidate an otherwise verified user token. Still reject bad
+      // non-empty shapes, and require the authenticated user ID and login below.
+      if (validation.scopes != null && (!Array.isArray(validation.scopes) || !validation.scopes.every((scope) => typeof scope === 'string'))) {
+        throw oauthProblem('token_validation', 'invalid_scopes', 'identity_invalid', 'Twitch returned an invalid scope list.');
+      }
+      const validated = identityAt('token_validation', 'twitch', { id: validation.user_id, login: validation.login });
+      const data = await requestJson('account_lookup', 'https://api.twitch.tv/helix/users', { headers: { Authorization: `Bearer ${token}`, 'Client-Id': client.twitch.id } });
+      if (!Array.isArray(data.data) || data.data.length !== 1) throw oauthProblem('account_lookup', 'invalid_identity', 'identity_invalid', 'Twitch did not return one authenticated viewer.');
+      const user = identityAt('account_lookup', 'twitch', data.data[0]);
+      if (user.id !== validated.id || user.login !== validated.login) throw oauthProblem('account_lookup', 'identity_mismatch', 'identity_invalid', 'Twitch identity verification did not match.');
       return user;
     }
-    const authorization = await requestJson('https://discord.com/api/v10/oauth2/@me', { headers: { Authorization: `Bearer ${token}` } });
-    if (authorization.application?.id !== client.discord.id || !Array.isArray(authorization.scopes) ||
-      !authorization.scopes.includes('identify') || time(authorization.expires) <= now()) {
-      throw problem('identity_invalid', 'Discord authorization did not match this application.');
+    const authorization = await requestJson('token_validation', 'https://discord.com/api/v10/oauth2/@me', { headers: { Authorization: `Bearer ${token}` } });
+    if (authorization.application?.id !== client.discord.id) {
+      throw oauthProblem('token_validation', 'client_mismatch', 'identity_invalid', 'Discord authorization did not match this application.');
     }
-    const authorizedUser = identity('discord', authorization.user);
-    const user = identity('discord', await requestJson('https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bearer ${token}` } }));
-    if (user.id !== authorizedUser.id) throw problem('identity_invalid', 'Discord identity verification did not match.');
+    if (!Array.isArray(authorization.scopes) || !authorization.scopes.includes('identify')) {
+      throw oauthProblem('token_validation', 'invalid_scopes', 'identity_invalid', 'Discord did not grant the identify permission.');
+    }
+    if (time(authorization.expires) <= now()) {
+      throw oauthProblem('token_validation', 'invalid_expiry', 'identity_invalid', 'Discord authorization has an invalid expiry.');
+    }
+    const authorizedUser = identityAt('token_validation', 'discord', authorization.user);
+    const user = identityAt('account_lookup', 'discord', await requestJson('account_lookup', 'https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bearer ${token}` } }));
+    if (user.id !== authorizedUser.id) throw oauthProblem('account_lookup', 'identity_mismatch', 'identity_invalid', 'Discord identity verification did not match.');
     return user;
   }
   async function completeOAuth(token, provider, query = {}) {
@@ -232,9 +258,9 @@ function createViewerLinkService({ channelName, publicBaseUrl = process.env.PUBL
     if (!state || state.clientId !== client[provider].id || state.redirectUri !== configuration().callbackUrls[provider] ||
       session.pending?.[provider] !== state._id) throw problem('state_invalid', 'The account connection request is invalid, expired, or already used.');
     if (query.error !== undefined) throw problem('denied', 'Account connection was canceled.');
-    if (provider === 'discord' && query.iss !== 'https://discord.com') throw problem('identity_invalid', 'Discord authorization came from an unexpected issuer.');
-    if (provider === 'twitch' && query.iss !== undefined && query.iss !== 'https://id.twitch.tv/oauth2') throw problem('identity_invalid', 'Twitch authorization came from an unexpected issuer.');
-    if (typeof query.code !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(query.code)) throw problem('identity_invalid', 'The authorization code is missing or invalid.');
+    if (provider === 'discord' && query.iss !== 'https://discord.com') throw oauthProblem('callback', 'issuer_mismatch', 'identity_invalid', 'Discord authorization came from an unexpected issuer.');
+    if (provider === 'twitch' && query.iss !== undefined && query.iss !== 'https://id.twitch.tv/oauth2') throw oauthProblem('callback', 'issuer_mismatch', 'identity_invalid', 'Twitch authorization came from an unexpected issuer.');
+    if (typeof query.code !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(query.code)) throw oauthProblem('callback', 'invalid_code', 'identity_invalid', 'The authorization code is missing or invalid.');
     const user = await verifiedIdentity(provider, query.code, state);
     await guard();
     const updated = await getCollection().updateOne({ _id: session._id, status: 'active', expiresAt: { $gt: new Date(now()) },
