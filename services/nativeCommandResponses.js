@@ -1,5 +1,9 @@
 const NativeCommandConfig = require('../models/NativeCommandConfig');
 const { COMMANDS_URL } = require('../config/app');
+const {
+  DEFAULT_VIP_INFO_RESPONSES, VIP_INFO_RESPONSE_KEYS,
+  normalizeVipInfoTemplate, renderVipInfoResponse
+} = require('./vipInfoResponses');
 
 const MAX_RESPONSE_LENGTH = 450;
 const OPTIONAL_BLANK_RESPONSES = new Set(['setlast.success', 'cliplast.success', 'clip.success']);
@@ -7,6 +11,7 @@ const DEFAULT_NATIVE_RESPONSES = Object.freeze({
   commands: {
     response: `All SqwertArmyBot commands: ${COMMANDS_URL}`
   },
+  vipinfo: DEFAULT_VIP_INFO_RESPONSES,
   last: {
     response: 'Last Notable Run End: $(clipurl)',
     cooldown: '@$(user), !last is on cooldown. Try again in $(remaining).',
@@ -94,12 +99,21 @@ function normalizeResponse(value, fallback) {
   return text.slice(0, MAX_RESPONSE_LENGTH);
 }
 
-function normalizeResponses(input = {}) {
+function normalizeResponses(input = {}, { strictVipInfo = false } = {}) {
   const out = cloneDefaults();
   for (const [command, variants] of Object.entries(out)) {
     for (const [variant, fallback] of Object.entries(variants)) {
       const supplied = input?.[command]?.[variant];
-      if (OPTIONAL_BLANK_RESPONSES.has(`${command}.${variant}`) && supplied != null && String(supplied).trim() === '') {
+      if (command === 'vipinfo') {
+        if (supplied === undefined) continue;
+        try { out[command][variant] = normalizeVipInfoTemplate(supplied, variant); }
+        catch (err) {
+          if (strictVipInfo) throw err;
+          // A legacy/corrupt entry cannot emit an IRC command or prevent other
+          // native responses loading. Use a safe default for this field only.
+          out[command][variant] = fallback;
+        }
+      } else if (OPTIONAL_BLANK_RESPONSES.has(`${command}.${variant}`) && supplied != null && String(supplied).trim() === '') {
         out[command][variant] = '';
       } else {
         out[command][variant] = normalizeResponse(supplied, fallback);
@@ -117,7 +131,26 @@ async function getNativeCommandResponses(channelName) {
 
 async function saveNativeCommandResponses(channelName, responses = {}) {
   const channel = normalizeChannelName(channelName);
-  const normalized = normalizeResponses(responses);
+  if (responses?.vipinfo != null &&
+      (typeof responses.vipinfo !== 'object' || Array.isArray(responses.vipinfo))) {
+    throw new Error('!vipinfo responses must be an object with response variants.');
+  }
+  if (responses?.vipinfo) {
+    for (const key of Object.keys(responses.vipinfo)) {
+      if (!VIP_INFO_RESPONSE_KEYS.includes(key)) throw new Error(`Unknown !vipinfo response variant: ${key}.`);
+    }
+  }
+  // Validate supplied fields before reading or writing. Merge known variants so
+  // editing just !vipinfo never resets existing native command customization.
+  normalizeResponses(responses, { strictVipInfo: true });
+  const current = await getNativeCommandResponses(channel);
+  const merged = {};
+  for (const command of Object.keys(DEFAULT_NATIVE_RESPONSES)) {
+    const supplied = responses?.[command];
+    merged[command] = { ...current[command],
+      ...(supplied && typeof supplied === 'object' && !Array.isArray(supplied) ? supplied : {}) };
+  }
+  const normalized = normalizeResponses(merged, { strictVipInfo: true });
   await NativeCommandConfig.findOneAndUpdate(
     { channelName: channel },
     { $set: { responses: normalized } },
@@ -138,7 +171,14 @@ async function getRenderedNativeResponse(channelName, command, variant, variable
   try {
     responses = await getNativeCommandResponses(channelName);
   } catch (err) {
+    // !vipinfo supports deliberate silence per VIP type. If persisted settings
+    // cannot be read, a default reply could override a moderator's mute.
+    if (command === 'vipinfo') throw err;
     console.warn(`[Native Commands] Falling back to the default ${command}.${variant} response:`, err?.message || err);
+  }
+  if (command === 'vipinfo') {
+    const template = responses?.vipinfo?.[variant] ?? DEFAULT_VIP_INFO_RESPONSES[variant] ?? '';
+    return renderVipInfoResponse(template, variables);
   }
   const template = responses?.[command]?.[variant] || DEFAULT_NATIVE_RESPONSES?.[command]?.[variant] || '';
   return renderNativeResponse(template, variables);

@@ -154,6 +154,14 @@ const NATIVE_RESPONSE_FIELDS = {
     ['empty', 'No Saved Clip', 'Variable: $(user)'],
     ['error', 'Error', 'Variable: $(user)']
   ],
+  vipinfo: [
+    ['none', 'No VIP', 'Used when Twitch confirms that the viewer has no VIP. Leave blank to silence this reply.'],
+    ['temporary', 'Temporary VIP', 'A timed VIP benefit. $(remaining) gives the time left and $(expires_at) gives its expiry. Leave blank to silence this reply.'],
+    ['stream_session', 'Stream Session VIP', 'VIP for its qualifying stream session. The stream end time is not known in advance. Leave blank to silence this reply.'],
+    ['permanent', 'Permanent VIP', 'VIP with no automatic expiry. Leave blank to silence this reply.'],
+    ['booster', 'Booster VIP', 'VIP while the linked Discord server boost qualifies. The boost end time is not known in advance. Leave blank to silence this reply.'],
+    ['unavailable', 'Status Unavailable', 'Used when the bot cannot reliably confirm the viewer’s current VIP status or type. Leave blank to silence this reply.']
+  ],
   setlast: [
     ['success', 'Success (blank = silent)', 'Variables: $(user), $(clipurl), $(cliptitle)'],
     ['fail', 'Fail Response', 'Variable: $(user)'],
@@ -256,7 +264,8 @@ async function loadNativeResponses() {
 function renderNativeResponseFields(command) {
   const responseFields = (NATIVE_RESPONSE_FIELDS[command] || []).map(([key, label, help]) => {
     const value = nativeResponses?.[command]?.[key] ?? '';
-    return `<div class="native-response-field"><label class="prompt-label">${esc(label)}</label><textarea data-native-response-key="${esc(key)}" maxlength="${nativeResponseMaxLength}">${esc(value)}</textarea><div class="detail">${esc(help)}</div></div>`;
+    const fieldId = `nativeResponse-${command}-${key}`;
+    return `<div class="native-response-field"><label class="prompt-label" for="${esc(fieldId)}">${esc(label)}</label><textarea id="${esc(fieldId)}" data-native-response-key="${esc(key)}" maxlength="${nativeResponseMaxLength}" aria-describedby="${esc(fieldId)}-help">${esc(value)}</textarea><div id="${esc(fieldId)}-help" class="detail">${esc(help)}</div></div>`;
   });
 
   const settingFields = (NATIVE_SETTING_FIELDS[command] || []).map(([key, label, help, type]) => {
@@ -270,6 +279,11 @@ function renderNativeResponseFields(command) {
   });
 
   const info = [];
+  const introduction = [];
+  if (command === 'vipinfo') {
+    introduction.push(`<div class="native-response-field"><div class="detail"><b>Everyone:</b> <code>!vipinfo</code> checks the invoking viewer’s own VIP in this Twitch channel.</div><div class="detail"><b>Cooldown:</b> 5 seconds globally, shared by all viewers, moderators, and command aliases. Requests during the cooldown are silently skipped. This cooldown is fixed.</div><div class="detail">Choose the reply for each VIP type. Leave a response blank to silence that type. Each response must be a single line, up to ${nativeResponseMaxLength} characters.</div></div>`);
+    introduction.push('<div class="native-response-field"><div class="prompt-label">Available Variables</div><div class="detail"><code>$(user)</code> — viewer name; <code>$(vip_type)</code> — VIP type; <code>$(remaining)</code> — time left or the condition that ends the benefit; <code>$(expires_at)</code> — expiry when one is known (UTC); <code>$(benefits)</code> — all applicable VIP types, including overlapping sources; <code>$(status)</code> — current VIP status; <code>$(detail)</code> — overlapping benefits and any status clarification.</div><div class="detail">Permanent VIP has no automatic expiry. Stream Session VIP lasts for its stream. Booster VIP lasts while the linked Discord boost qualifies; a confirmed removal grace period may show time left. When benefits overlap, the reply uses Permanent VIP first, then an active Temporary or Stream Session benefit, then Booster VIP. Keep <code>$(detail)</code> in your reply to explain the other benefits and any pending or uncertain status.</div></div>');
+  }
   if (command === 'last' || command === 'setlast' || command === 'cliplast' || command === 'textlast') {
     const current = nativeLastText?.message
       ? esc(nativeLastText.message)
@@ -312,7 +326,8 @@ function renderNativeResponseFields(command) {
     info.push(`<div class="detail native-command-syntax"><code>!${esc(command)} [title]</code><br><code>!${esc(command)} [5–60s]</code><br><code>!${esc(command)} [5–60s] | [title]</code><br>A duration by itself uses automatic naming.</div>`);
   }
 
-  $('nativeResponseFields').innerHTML = [...settingFields, ...responseFields, ...info].join('');
+  $('nativeResponseFields').innerHTML = [...introduction, ...settingFields, ...responseFields, ...info].join('');
+  $('nativeResponseVariableHelp').hidden = command === 'vipinfo';
   const manualSaveButton = $('nativeResponseFields').querySelector('[data-save-manual-last]');
   if (manualSaveButton) manualSaveButton.onclick = saveManualLastOverride;
 }

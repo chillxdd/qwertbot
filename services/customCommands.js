@@ -15,7 +15,7 @@ const MAX_COOLDOWN_SECONDS = 86400;
 const MAX_RESPONSE_DELAY_SECONDS = 30;
 const DEFAULT_COMMAND_COOLDOWN_SECONDS = 5;
 const DEFAULT_GLOBAL_COOLDOWN_SECONDS = 5;
-const RESERVED_COMMANDS = new Set(['!commands', '!recap', '!startrecap', '!stoprecap', '!optout', '!optin', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip']);
+const RESERVED_COMMANDS = new Set(['!commands', '!recap', '!startrecap', '!stoprecap', '!optout', '!optin', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip', '!vipinfo']);
 const USER_LEVELS = ['everyone', 'subscriber', 'twitch_vip', 'moderator', 'owner'];
 const RESPONSE_MODES = ['equal', 'weighted', 'ifelse', 'all'];
 const { normalizeInterResponseDelay, sequenceDelayMs, MAX_SEQUENCE_ACTIONS } = require('../shared/commandSequence');
@@ -804,6 +804,7 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
     let lastRendered = '';
     let firstFailure = '';
     let sent = false;
+    let excludeProfileBehavior = false;
     let sendAs = SEND_AS_MODES.includes(command.sendAs) ? command.sendAs : 'chat';
     const fail = (reason) => { if (!firstFailure) firstFailure = reason; };
 
@@ -852,6 +853,7 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
         if (!result?.matched && typeof runNativeCommand === 'function' && !RESERVED_COMMANDS.has(nativeTrigger)) {
           result = await runNativeCommand({ rawMessage: rendered, displayName, tags, systemInvocation, invocationChain: nextInvocationChain });
         }
+        if (result?.excludeProfileBehavior) excludeProfileBehavior = true;
         if (!result?.matched || !(result.responded || result.executed)) {
           return { reason: result?.matched ? (result.reason || 'delegated_command_no_response') : 'delegated_command_no_match' };
         }
@@ -937,7 +939,9 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
     }
 
     if (!completed) {
-      return { ...baseResult, responded: false, reason: firstFailure || 'no_response', delegatedCommand: sendAs === 'custom_command' ? lastRendered || undefined : undefined };
+      return { ...baseResult, responded: false, reason: firstFailure || 'no_response',
+        ...(excludeProfileBehavior ? { excludeProfileBehavior: true } : {}),
+        delegatedCommand: sendAs === 'custom_command' ? lastRendered || undefined : undefined };
     }
     const lastIndex = ordered ? -1 : selections[0].index;
     try {
@@ -952,6 +956,7 @@ function createCustomCommandManager({ channelName, sendMessage, sendAnnouncement
     console.log(`[Custom Commands] Triggered ${matchedTrigger.triggerType} ${matchedTrigger.trigger} -> ${ordered ? `${completed}/${selections.length} ordered responses` : `response ${lastIndex + 1}/${currentResponses.length} (${selections[0].mode})`}${firstFailure ? ` (partial: ${firstFailure})` : ''}.`);
     return {
       ...baseResult, responded: true, counter: updated.counter,
+      ...(excludeProfileBehavior ? { excludeProfileBehavior: true } : {}),
       message: sendAs === 'custom_command' ? (lastResult?.message || '') : lastRendered,
       delegatedCommand: sendAs === 'custom_command' ? lastRendered : undefined,
       sendMethod: lastResult?.sendMethod || lastResult?.method || (sendAs === 'custom_command' ? 'custom_command' : 'unknown'),

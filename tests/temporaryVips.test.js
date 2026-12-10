@@ -90,7 +90,7 @@ async function fixture(options = {}) {
     return next;
   };
   const operationContext = { async assertOperation() {}, runOperation: (fn) => fn(), detached: (fn) => fn() };
-  const managerOptions = { channelName: 'test', getBroadcasterId: async () => '99', api, store,
+  const managerOptions = { channelName: 'test', getBroadcasterId: options.getBroadcasterId || (async () => '99'), api, store,
     now: () => clock.value, withLock, operationContext, logger: { warn() {} },
     canGrantBoosterVip: async (input) => faults.canGrantBoosterVip ? faults.canGrantBoosterVip(input) : true,
     canRemoveBoosterVip: async (input) => faults.canRemoveBoosterVip ? faults.canRemoveBoosterVip(input) : true,
@@ -2146,4 +2146,373 @@ test('fresh source revisions retire older mappings even at the same observation 
   await syncBooster(f, true, { sourceId: '100000000000000002:link-a:2', guildId: '100000000000000002' });
   assert.equal(f.vips.has('11'), true);
   assert.equal(f.count('addVip'), 2);
+});
+
+async function readVipInfoWithoutChanges(f, userId = '11') {
+  const before = clone([...f.store.docs.entries()]);
+  const calls = f.calls.length;
+  const result = await f.manager.getViewerVipInfo(userId);
+  assert.deepEqual([...f.store.docs.entries()], before, 'VIP information must not mutate any persisted state');
+  assert.deepEqual(f.calls.slice(calls), [['getVip', userId]], 'VIP information only reads this viewer from Twitch');
+  return result;
+}
+
+test('VIP info uses current Twitch absence even when a saved active grant remains', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  f.vips.delete('11');
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'none');
+  assert.equal(info.isVip, false);
+  assert.equal(info.remainingSeconds, null);
+  assert.deepEqual(info.sources, []);
+  assert.equal(info.detail, '');
+  assert.equal((await f.store.get('grant', '11')).status, 'active');
+});
+
+test('VIP info returns saved Temporary VIP time and only reads records for the invoking viewer', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  await f.manager.handleRedemption(f.event('someone-else', '12'));
+  f.clock.value += 6500;
+  const list = f.store.list.bind(f.store);
+  f.store.list = async (kind, fields, options) => {
+    assert.ok(kind === 'redemption' && fields.userId === '11' || kind === 'booster_source' && fields.twitchUserId === '11');
+    return list(kind, fields, options);
+  };
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'temporary');
+  assert.equal(info.isVip, true);
+  assert.equal(info.status, 'active');
+  assert.equal(info.tracked, true);
+  assert.equal(info.remainingSeconds, 604794);
+  assert.equal(+info.expiresAt, +(await f.store.get('grant', '11')).expiresAt);
+  assert.equal(info.username, 'viewer11');
+  assert.equal(info.detail, '');
+  assert.equal(info.sources[0].type, 'temporary');
+});
+
+test('VIP info requires the immutable Twitch viewer ID and never resolves a username', async () => {
+  const f = await fixture();
+  for (const id of ['viewer11', '@11', '', 11, null, '11\n']) {
+    const info = await f.manager.getViewerVipInfo(id);
+    assert.equal(info.type, 'unknown');
+    assert.equal(info.isVip, null);
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test('VIP info keeps authorization, rate-limit, and malformed Twitch reads unknown', async () => {
+  for (const status of [401, 403, 429, 503]) {
+    const f = await fixture();
+    f.faults.getVip = () => { throw apiError('secret credential or private provider error', status); };
+    const info = await readVipInfoWithoutChanges(f);
+    assert.equal(info.type, 'unknown');
+    assert.equal(info.isVip, null);
+    assert.doesNotMatch(JSON.stringify(info), /secret|credential|private/);
+  }
+  for (const remote of [undefined, false, {}, { user_id: '12' }]) {
+    const f = await fixture();
+    f.api.getVip = async () => remote;
+    const info = await f.manager.getViewerVipInfo('11');
+    assert.equal(info.type, 'unknown');
+    assert.equal(info.isVip, null);
+  }
+});
+
+test('VIP info rejects broadcaster changes and mismatched saved ownership', async () => {
+  let owner = '99';
+  const f = await fixture({ getBroadcasterId: async () => owner });
+  f.vips.set('11', f.user('11'));
+  f.faults.getVip = () => { owner = '100'; };
+  assert.equal((await readVipInfoWithoutChanges(f)).isVip, null);
+  delete f.faults.getVip;
+  owner = '99';
+  await f.store.set('grant', '11', { userId: '11', broadcasterId: '100', managed: true, vipType: 'permanent', status: 'permanent' });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.isVip, true);
+  assert.doesNotMatch(info.detail, /Permanent/);
+});
+
+test('VIP info preserves confirmed badge presence when saved records are unreadable', async () => {
+  const f = await fixture();
+  f.vips.set('11', f.user('11'));
+  f.store.get = async () => { throw new Error('mongodb://private-credentials'); };
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.isVip, true);
+  assert.doesNotMatch(JSON.stringify(info), /mongodb|credentials/);
+});
+
+test('VIP info marks existing outside VIP as untracked permanent without inventing its terms', async () => {
+  for (const staleGrant of [false, true]) {
+    const f = await fixture();
+    if (staleGrant) {
+      await f.manager.handleRedemption(f.event());
+      await f.manager.revoke('11');
+    }
+    f.vips.set('11', f.user('11'));
+    const info = await readVipInfoWithoutChanges(f);
+    assert.equal(info.type, 'permanent');
+    assert.equal(info.tracked, false);
+    assert.equal(info.status, 'untracked');
+    assert.equal(info.expiresAt, null);
+    assert.match(info.detail, /No QwertBot expiry is tracked/);
+    assert.match(info.detail, /terms are not known/);
+  }
+});
+
+test('VIP info never interprets an uncertain or refunded Add as proven Permanent VIP', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.status, 'review');
+  assert.equal(info.isVip, true);
+  await f.manager.rejectRedemption('redeem1');
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.status, 'review');
+  assert.equal(await f.store.get('grant', '11'), null);
+});
+
+test('VIP info does not fabricate expiry from a confirmed but unapplied receipt', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  await f.store.set('redemption', 'redeem1', { status: 'granting', phase: 'confirmed', confirmedAt: new Date(f.clock.value), plannedExpiresAt: new Date(f.clock.value + 60000) });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.status, 'review');
+  assert.equal(info.expiresAt, null);
+});
+
+test('VIP info permits a later independently tracked grant to supersede an old ambiguous receipt', async () => {
+  const f = await fixture();
+  await unknownAssignment(f);
+  await f.manager.rejectRedemption('redeem1');
+  await f.manager.revoke('11');
+  f.clock.value += 1000;
+  await f.manager.grant({ username: 'viewer11', vipType: 'permanent' });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'permanent');
+  assert.equal(info.status, 'active');
+  assert.equal(info.tracked, true);
+});
+
+test('VIP info distinguishes expiry and requested removal while the badge remains present', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 60001;
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'temporary');
+  assert.equal(info.isVip, true);
+  assert.equal(info.status, 'expiry_pending');
+  assert.equal(info.remainingSeconds, null);
+  assert.deepEqual(info.sources, []);
+  f.faults.removeVip = () => { throw apiError('Rate limited', 429); };
+  await f.manager.revoke('11');
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'temporary');
+  assert.equal(info.status, 'removal_pending');
+  assert.equal(info.remainingSeconds, null);
+  assert.equal(info.isVip, true);
+});
+
+test('VIP info preserves Permanent VIP precedence and shows overlapping Booster benefits', async () => {
+  const f = await fixture();
+  await f.manager.grant({ username: 'viewer11', vipType: 'permanent' });
+  await syncBooster(f);
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'permanent');
+  assert.equal(info.status, 'active');
+  assert.deepEqual(info.sources.map((source) => source.type), ['permanent', 'booster']);
+  assert.equal(info.remainingSeconds, null);
+  assert.equal(info.expiresAt, null);
+  assert.equal(info.boosterStatus, 'active');
+  assert.equal(info.detail, '');
+});
+
+test('VIP info selects Temporary VIP then Booster coverage after its original clock expires', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  await syncBooster(f);
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'temporary');
+  assert.deepEqual(info.sources.map((source) => source.type), ['temporary', 'booster']);
+  f.clock.value += 60001;
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'active');
+  assert.deepEqual(info.sources.map((source) => source.type), ['booster']);
+  assert.equal(info.remainingSeconds, null);
+  assert.equal((await f.store.get('grant', '11')).retainedByBoosters, false);
+});
+
+test('VIP info gives Stream Session VIP no invented expiry or fixed duration', async () => {
+  const f = await streamFixture();
+  await f.manager.handleRedemption(f.event());
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'stream_session');
+  assert.equal(info.status, 'active');
+  assert.equal(info.sessionStatus, 'live');
+  assert.equal(info.expiresAt, null);
+  assert.equal(info.remainingSeconds, null);
+  assert.equal(info.detail, '');
+});
+
+test('VIP info treats reconnect grace as conditional and never closes the session by reading it', async () => {
+  const f = await streamFixture();
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 1000;
+  f.offline();
+  await f.manager.acceptStreamEvent({ type: 'stream.offline', event: { broadcaster_user_id: '99' },
+    timestamp: new Date(f.clock.value).toISOString(), messageId: 'vip-info-offline' });
+  await f.manager.runMaintenance({ scan: false });
+  const session = await f.store.get('session', 'current');
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.status, 'session_grace');
+  assert.equal(info.sessionStatus, 'grace');
+  assert.equal(+info.sessionGraceEndsAt, +session.graceEndsAt);
+  assert.equal(info.remainingSeconds, null);
+  assert.equal(info.expiresAt, null);
+  assert.match(info.detail, /not a guaranteed removal time/);
+  f.clock.value = +session.graceEndsAt + 1;
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'stream_session');
+  assert.equal(info.status, 'session_unknown');
+  assert.equal((await f.store.get('session', 'current')).status, 'grace');
+});
+
+test('VIP info recognizes an archived ended session while its badge awaits removal', async () => {
+  const f = await streamFixture();
+  await f.manager.handleRedemption(f.event());
+  const session = await f.store.get('session', 'current');
+  await f.store.set('session_archive', session.sessionId, { ...session, status: 'ended', endedAt: new Date(f.clock.value) });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'stream_session');
+  assert.equal(info.status, 'expiry_pending');
+  assert.equal(info.sessionStatus, 'ended');
+  assert.equal(info.isVip, true);
+  assert.deepEqual(info.sources, []);
+});
+
+test('VIP info keeps failed or stale stream checks explicitly unknown', async () => {
+  for (const scenario of ['missing', 'failed', 'stale']) {
+    const f = await streamFixture();
+    await f.manager.handleRedemption(f.event());
+    if (scenario === 'missing') f.store.docs.delete('session:current');
+    else if (scenario === 'failed') await f.store.set('session_monitor', 'current', { verified: false, lastError: 'private API error' });
+    else f.clock.value += 120001;
+    const info = await readVipInfoWithoutChanges(f);
+    assert.equal(info.type, 'stream_session');
+    assert.equal(info.status, 'session_unknown');
+    assert.equal(info.remainingSeconds, null);
+    assert.equal(info.expiresAt, null);
+    assert.doesNotMatch(JSON.stringify(info), /private API error/);
+  }
+});
+
+test('VIP info exposes safe Booster coverage and stops claiming fresh verification when observations age', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.boosterStatus, 'active');
+  assert.equal(info.remainingSeconds, null);
+  assert.doesNotMatch(JSON.stringify(info), /guildId|discordUserId|sourceId|100000000000000001|200000000000000001/);
+  f.clock.value += 600001;
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'booster_unknown');
+  assert.equal(info.boosterStatus, 'unknown');
+  assert.equal(info.isVip, true);
+});
+
+test('VIP info honors per-member and whole-server Discord uncertainty despite saved eligibility', async () => {
+  for (const scenario of ['member', 'server']) {
+    const f = await fixture();
+    const source = await syncBooster(f);
+    await f.store.set('booster_settings', 'current', { enabled: true, guildId: source.guildId, generation: 1 });
+    if (scenario === 'member') await f.store.set('booster_observation', source.sourceId, {
+      guildId: source.guildId, twitchUserId: '11', generation: 1, boosting: null, lastCheckedAt: new Date(f.clock.value), error: 'private Discord API detail'
+    });
+    else await f.store.set('booster_status', 'current', { guildId: source.guildId, generation: 1, guildFound: false, lastError: 'private Discord API detail', lastSyncAt: new Date(f.clock.value) });
+    const info = await readVipInfoWithoutChanges(f);
+    assert.equal(info.type, 'booster');
+    assert.equal(info.status, 'booster_unknown');
+    assert.equal(info.boosterStatus, 'unknown');
+    assert.doesNotMatch(JSON.stringify(info), /private Discord API detail/);
+  }
+});
+
+test('VIP info distinguishes Booster removal grace and elapsed grace without removing a badge', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  const ended = await syncBooster(f, false, { removalGraceMinutes: 2 });
+  let info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'booster_grace');
+  assert.equal(info.boosterStatus, 'grace');
+  assert.equal(info.remainingSeconds, 120);
+  assert.equal(+info.boosterRemovalAt, +ended.removalAt);
+  assert.equal(info.expiresAt, null);
+  f.clock.value += 120001;
+  info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'expiry_pending');
+  assert.equal(info.remainingSeconds, null);
+  assert.equal(info.isVip, true);
+});
+
+test('VIP info cannot use a fresh current monitor to revive a stale archived stream session', async () => {
+  const f = await streamFixture();
+  await f.manager.handleRedemption(f.event());
+  const session = await f.store.get('session', 'current');
+  await f.store.set('session_archive', session.sessionId, session);
+  f.clock.value += 180000;
+  await f.store.set('session', 'current', { ...session, sessionId: 'new-session', lastCheckedAt: new Date(f.clock.value) });
+  await f.store.set('session_monitor', 'current', { verified: true, lastSuccessAt: new Date(f.clock.value) });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'stream_session');
+  assert.equal(info.status, 'session_unknown');
+  assert.equal(info.remainingSeconds, null);
+});
+
+test('VIP info keeps a retained Booster badge with missing source records unknown', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  for (const [key] of f.store.docs) if (key.startsWith('booster_source:')) f.store.docs.delete(key);
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'booster_unknown');
+  assert.equal(info.boosterStatus, 'unknown');
+  assert.equal(info.remainingSeconds, null);
+  assert.doesNotMatch(info.detail, /has ended/);
+});
+
+test('VIP info preserves Booster uncertainty if Discord fails after the grace deadline', async () => {
+  const f = await fixture();
+  const source = await syncBooster(f);
+  await syncBooster(f, false, { removalGraceMinutes: 2 });
+  f.clock.value += 120001;
+  await f.store.set('booster_observation', source.sourceId, {
+    guildId: source.guildId, twitchUserId: '11', generation: 1, boosting: null,
+    lastCheckedAt: new Date(f.clock.value), error: 'Provider temporarily unavailable'
+  });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'booster');
+  assert.equal(info.status, 'booster_unknown');
+  assert.equal(info.boosterRemovalAt, null);
+  assert.equal(info.remainingSeconds, null);
+});
+
+test('VIP info treats malformed saved expiry as uncertainty without changing the grant', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  await f.store.set('grant', '11', { expiresAt: 'invalid date' });
+  const info = await readVipInfoWithoutChanges(f);
+  assert.equal(info.type, 'unknown');
+  assert.equal(info.isVip, true);
+  assert.equal(info.expiresAt, null);
 });

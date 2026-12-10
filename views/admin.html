@@ -575,6 +575,14 @@
             <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button">Manage</button></div>
           </div>
 
+          <div class="native-command-card" data-native-command="vipinfo" data-user-level="everyone">
+            <div class="native-command-main">
+              <div class="native-command-title"><code>!vipinfo</code><span class="user-level-badge user-level-everyone">Everyone</span></div>
+              <div class="detail">Shows your own VIP type and remaining benefit. Configure replies for No VIP, Temporary, Stream Session, Permanent, and Booster VIP. Fixed 5-second global cooldown.</div>
+            </div>
+            <div class="custom-command-actions"><button class="secondary native-response-edit-btn" type="button" aria-label="Configure !vipinfo responses">Responses</button></div>
+          </div>
+
           <div class="native-command-card" data-native-command="clip" data-user-level="moderator">
             <div class="native-command-main">
               <div class="native-command-title"><code>!clip</code><span class="user-level-badge user-level-moderator">Moderator</span><span class="native-command-status enabled">AI</span></div>
@@ -664,7 +672,7 @@
             <button id="closeNativeResponseDialogBtn" class="secondary" type="button">Close</button>
           </div>
           <div id="nativeResponseFields" class="native-response-fields"></div>
-          <div class="detail">Variables: <code>$(user)</code>; clips: <code>$(clipurl)</code>, <code>$(cliptitle)</code>; cooldowns: <code>$(remaining)</code>; clip failures: <code>$(category)</code>, <code>$(error)</code>, <code>$(status)</code>.</div>
+          <div id="nativeResponseVariableHelp" class="detail">Variables: <code>$(user)</code>; clips: <code>$(clipurl)</code>, <code>$(cliptitle)</code>; cooldowns: <code>$(remaining)</code>; clip failures: <code>$(category)</code>, <code>$(error)</code>, <code>$(status)</code>.</div>
           <div class="custom-editor-actions">
             <button id="saveNativeResponseBtn" type="button">Save Responses</button>
             <button id="resetNativeResponseBtn" class="secondary" type="button">Reset Command to Defaults</button>

@@ -9,6 +9,7 @@ const nativeCommands = [
   { name: '!commands', userLevel: 'everyone', description: 'Links to this public SqwertArmyBot command directory.' },
   { name: '!recap', userLevel: 'everyone', description: 'Reports the next hourly recap ETA or the current recap state. Uses its own 5-minute command cooldown.' },
   { name: '!last', userLevel: 'everyone', description: 'Shows the saved clip of the last notable Pokémon run end. Uses a 30-second global cooldown.' },
+  { name: '!vipinfo', userLevel: 'everyone', description: 'Checks your own VIP in this Twitch channel: No VIP, Temporary VIP with time remaining, Stream Session VIP until its stream ends, Permanent VIP with no automatic expiry, or Booster VIP while the linked Discord boost qualifies. Overlapping benefits are included. Uses a shared 5-second global cooldown; requests during it are silently skipped.' },
   { name: '!optout', userLevel: 'everyone', badge: 'AI', description: 'Opts you out of Viewer Profiles immediately. Learning and AI use stop at once; your existing profile is retained for 30 days in case you opt back in, then its stored profile content is deleted.' },
   { name: '!optin', userLevel: 'everyone', badge: 'AI', description: 'Opts you back into Viewer Profiles. If you return within 30 days, your retained profile is reactivated; after that, a new profile starts fresh.' }
 ];

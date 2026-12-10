@@ -36,6 +36,7 @@ const { createAutomationSpacingManager } = require('./services/automationSpacing
 const { createPersistentPinManager } = require('./services/persistentStreamPin');
 const { createAdvancedFilterManager } = require('./services/advancedFilters');
 const { createClipCommandManager } = require('./services/clipCommands');
+const { createVipInfoCommandManager } = require('./services/vipInfoCommand');
 const { REQUIRED_CLIPS_SCOPE } = require('./services/twitchClips');
 const { getEventReactionHoldStatus } = require('./services/eventReactionHold');
 const { getStreamLore } = require('./services/streamLore');
@@ -276,13 +277,14 @@ customCommandManager = createCustomCommandManager({
   sendMessage: (channel, message, options = {}) => chatClientProxy.say(channel, message, options),
   sendAnnouncement: (message, options) => sendChatAnnouncement(message, options),
   getRandomChatters: (count) => getRandomChatters({ count, excludeLogins: [botUsername] }),
-  runNativeCommand: ({ rawMessage, displayName, tags = {} }) => {
+  runNativeCommand: ({ rawMessage, displayName, tags = {}, systemInvocation = false }) => {
     if (!twitchMessageHandler?.handleNativeCommand) return Promise.resolve({ matched: false });
     return twitchMessageHandler.handleNativeCommand({
       channel: channelName,
       rawMessage,
       displayName,
       tags,
+      systemInvocation,
       username: String(tags.username || '').toLowerCase().trim(),
       streamLive: Boolean(recapManager?.getStatus?.().streamLive),
       trackBehavior: false
@@ -369,6 +371,13 @@ clipCommandManager = createClipCommandManager({
   getNativeCommandResponse: (command, variant, variables) => getRenderedNativeResponse(channelName, command, variant, variables)
 });
 
+const vipInfoCommandManager = channelName ? createVipInfoCommandManager({
+  channelName,
+  getVipManager: () => vipManager,
+  sendMessage: (channel, message, options = {}) => chatClientProxy.say(channel, message, options),
+  getNativeCommandResponse: (command, variant, variables) => getRenderedNativeResponse(channelName, command, variant, variables)
+}) : null;
+
 twitchMessageHandler = createTwitchMessageHandler({
   getRecapManager: () => recapManager,
   getCustomCommandManager: () => customCommandManager,
@@ -376,6 +385,7 @@ twitchMessageHandler = createTwitchMessageHandler({
   getBotPersonalityManager: () => botPersonalityManager,
   getPersistentPinManager: () => persistentPinManager,
   getClipCommandManager: () => clipCommandManager,
+  getVipInfoCommandManager: () => vipInfoCommandManager,
   getNativeCommandResponse: (command, variant, variables) => getRenderedNativeResponse(channelName, command, variant, variables),
   sendMessage: (channel, message, options = {}) => chatClientProxy.say(channel, message, options),
   botUsername,

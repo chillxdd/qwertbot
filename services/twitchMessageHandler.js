@@ -4,10 +4,10 @@ const { detectPromptInjection } = require('./promptSecurity');
 const { identityFromTwitchTags, sharedChatOriginFromTwitchTags, isSharedChatGuest } = require('./sourceRecords');
 
 const { COMMANDS_URL } = require('../config/app');
-const KNOWN_BOT_COMMANDS = new Set(['!commands', '!recap', '!stoprecap', '!startrecap', '!optout', '!optin', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip']);
+const KNOWN_BOT_COMMANDS = new Set(['!commands', '!recap', '!stoprecap', '!startrecap', '!optout', '!optin', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip', '!vipinfo']);
 const POKEMON_COMMUNITY_GAME_USERNAMES = new Set(['pokemoncommunitygame']);
 const NIGHTBOT_RESPONSE_WINDOW = 5000;
-const PROFILE_COMMAND_EXCLUSIONS = new Set(['!commands', '!optout', '!optin', '!startrecap', '!stoprecap', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip']);
+const PROFILE_COMMAND_EXCLUSIONS = new Set(['!commands', '!optout', '!optin', '!startrecap', '!stoprecap', '!repin', '!unpin', '!last', '!setlast', '!cliplast', '!textlast', '!clip', '!vipinfo']);
 const TAGGED_RECAP_CONTEXT_EXCLUDED_REASONS = new Set(['cooldown', 'prompt_injection_blocked', 'ai_failure']);
 
 function getCommandName(message) {
@@ -51,7 +51,7 @@ function extractReplyContext(tags = {}) {
   };
 }
 
-function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, getChatTimerManager, getBotPersonalityManager, getPersistentPinManager = null, getClipCommandManager = null, getNativeCommandResponse = null, sendMessage, botUsername, summaryPrefix }) {
+function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, getChatTimerManager, getBotPersonalityManager, getPersistentPinManager = null, getClipCommandManager = null, getVipInfoCommandManager = null, getNativeCommandResponse = null, sendMessage, botUsername, summaryPrefix }) {
   let pendingBangMessageId = 0;
   const pendingBangMessages = [];
 
@@ -169,12 +169,28 @@ function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, 
     tags = {},
     username = String(tags.username || '').toLowerCase().trim(),
     streamLive = false,
-    trackBehavior = false
+    trackBehavior = false,
+    systemInvocation = false
   }) {
     const message = String(rawMessage || '').trim();
     const lowerMsg = message.toLowerCase();
     const commandName = getCommandName(message);
     const normalizedDisplayName = String(displayName || tags['display-name'] || tags.username || 'viewer');
+
+    if (commandName === '!vipinfo') {
+      const manager = typeof getVipInfoCommandManager === 'function' ? getVipInfoCommandManager() : null;
+      if (!manager) return { matched: true, responded: false, executed: false,
+        excludeProfileBehavior: true, reason: 'native_command_unavailable' };
+      try {
+        return { ...await manager.handleMessage({ channel, rawMessage: message,
+          displayName: normalizedDisplayName, tags, systemInvocation }), matched: true,
+        excludeProfileBehavior: true };
+      } catch (err) {
+        console.error('[VIP Info] Native command failed:', err?.code || 'command_unavailable');
+        return { matched: true, responded: false, executed: false,
+          excludeProfileBehavior: true, reason: 'native_command_error' };
+      }
+    }
 
     if (['!last', '!setlast', '!cliplast', '!textlast', '!clip'].includes(commandName)) {
       const clipCommandManager = typeof getClipCommandManager === 'function' ? getClipCommandManager() : null;
@@ -380,12 +396,14 @@ function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, 
     const chatTimerManager = typeof getChatTimerManager === 'function' ? getChatTimerManager() : null;
     const botPersonalityManager = typeof getBotPersonalityManager === 'function' ? getBotPersonalityManager() : null;
     const persistentPinManager = typeof getPersistentPinManager === 'function' ? getPersistentPinManager() : null;
+    const vipInfoCommandManager = typeof getVipInfoCommandManager === 'function' ? getVipInfoCommandManager() : null;
 
     if (username === botUsername) {
       if (customCommandManager?.consumeOwnResponse(rawMessage)) return;
       if (chatTimerManager?.consumeOwnResponse(rawMessage)) return;
       if (botPersonalityManager?.consumeOwnResponse(rawMessage)) return;
       if (persistentPinManager?.consumeOwnResponse(rawMessage)) return;
+      if (vipInfoCommandManager?.consumeOwnResponse?.(rawMessage)) return;
       if (consumeLoreDirectiveResponse(rawMessage)) return;
 
       // Native replies or any other bot-authored chat that reaches this point may
@@ -403,6 +421,12 @@ function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, 
 
     // Count real viewer chat once for timer activity gates. Bot/system messages were filtered above.
     chatTimerManager?.recordViewerActivity?.();
+
+    // VIP lookup text (including an extra @mention or question mark) is never
+    // an AI prompt or viewer-lore source. Aliases enter this same native handler.
+    if (getCommandName(rawMessage) === '!vipinfo') {
+      return handleNativeCommand({ channel, rawMessage, displayName, tags, username, streamLive });
+    }
 
     // Record a recognized trusted lore directive immediately, before its AI
     // extraction runs. This preserves Twitch chronology even when extraction takes
@@ -515,7 +539,7 @@ function createTwitchMessageHandler({ getRecapManager, getCustomCommandManager, 
           // Inline triggers are still normal viewer chat, so preserve the source message.
           if (customResult.triggerType === 'inline') {
             recordViewerSource();
-          } else if (customResult.triggerType === 'command') {
+          } else if (customResult.triggerType === 'command' && !customResult.excludeProfileBehavior) {
             recordCommandBehavior({ channel, username, displayName, tags, rawMessage, streamLive });
           }
           return;
