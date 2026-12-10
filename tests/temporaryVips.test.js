@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, rewardBody, VERIFICATION_MAX_AGE_MS } = require('../services/temporaryVips');
+const { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, rewardBody, VERIFICATION_MAX_AGE_MS, NOTICE_LIFETIME_MS, MAX_ELIGIBILITY_HISTORY } = require('../services/temporaryVips');
+const { DEFAULT_VIP_RESPONSES } = require('../services/vipResponses');
 
 const clone = (value) => value == null ? value : structuredClone(value);
 const apiError = (message, status, extra = {}) => Object.assign(new Error(message), { status, deliveryState: 'NOT_SENT', ...extra });
@@ -10,13 +11,18 @@ function memoryStore(clock) {
   const key = (kind, id) => `${kind}:${id}`;
   function matches(doc, fields) {
     return Object.entries(fields).every(([field, expected]) => {
+      if (field === '$or') return expected.some((condition) => matches(doc, condition));
+      if (field.startsWith('$')) throw new Error(`Unsupported test query operator: ${field}`);
       const actual = doc[field];
       if (expected && typeof expected === 'object' && !(expected instanceof Date)) {
-        if ('$in' in expected && !expected.$in.includes(actual)) return false;
-        if ('$lte' in expected && !(actual != null && +new Date(actual) <= +new Date(expected.$lte))) return false;
-        return true;
+        return Object.entries(expected).every(([operator, value]) => {
+          if (operator === '$in') return value.includes(actual);
+          if (operator === '$lte') return actual != null && +new Date(actual) <= +new Date(value);
+          if (operator === '$gt') return actual != null && +new Date(actual) > +new Date(value);
+          throw new Error(`Unsupported test query operator: ${operator}`);
+        });
       }
-      return actual === expected;
+      return expected === null ? actual == null : actual === expected;
     });
   }
   return {
@@ -34,8 +40,14 @@ function memoryStore(clock) {
     },
     async list(kind, fields = {}, { limit = 1000, sort = { createdAt: 1 } } = {}) {
       const rows = [...docs.entries()].filter(([id, row]) => id.startsWith(`${kind}:`) && matches(row, fields)).map(([, row]) => clone(row));
-      const [field, direction] = Object.entries(sort)[0];
-      rows.sort((a, b) => ((a[field] > b[field]) - (a[field] < b[field])) * direction);
+      rows.sort((a, b) => {
+        for (const [field, direction] of Object.entries(sort)) {
+          const order = a[field] == null ? (b[field] == null ? 0 : -1) : b[field] == null ? 1 :
+            (a[field] > b[field]) - (a[field] < b[field]);
+          if (order) return order * direction;
+        }
+        return 0;
+      });
       return rows.slice(0, limit);
     }
   };
@@ -48,6 +60,8 @@ async function fixture(options = {}) {
   const requests = new Map();
   const calls = [];
   const faults = {};
+  const notices = [];
+  const noticeLedger = new Map();
   const user = (id) => ({ user_id: id, user_login: `viewer${id}`, user_name: `Viewer${id}` });
   async function before(method, ...args) {
     calls.push([method, ...clone(args)]);
@@ -67,18 +81,33 @@ async function fixture(options = {}) {
     async getRedemption(rewardId, id) { await before('getRedemption', rewardId, id); const row = requests.get(id); if (!row) throw apiError('Unknown redemption', 404); return clone(row); },
     async updateRedemption(rewardId, id, status) { await before('updateRedemption', rewardId, id, status); const row = requests.get(id); if (!row || row.status !== 'UNFULFILLED') throw apiError('Not unfulfilled', 404); row.status = status; return clone(row); }
   };
-  let lockTail = Promise.resolve();
-  const withLock = (_key, fn) => {
-    const next = lockTail.catch(() => {}).then(() => fn({ async assertOwned() {} }));
-    lockTail = next;
+  const lockTails = new Map();
+  const withLock = (key, fn) => {
+    const next = (lockTails.get(key) || Promise.resolve()).catch(() => {}).then(() => fn({ async assertOwned() {} }));
+    lockTails.set(key, next);
     return next;
   };
   const operationContext = { async assertOperation() {}, runOperation: (fn) => fn(), detached: (fn) => fn() };
   const managerOptions = { channelName: 'test', getBroadcasterId: async () => '99', api, store,
-    now: () => clock.value, withLock, operationContext, logger: { warn() {} } };
+    now: () => clock.value, withLock, operationContext, logger: { warn() {} },
+    sendResponseNotice: async (notice) => {
+      const safe = { ...notice }; delete safe.beforeSend;
+      calls.push(['sendResponseNotice', clone(safe)]);
+      if (faults.sendResponseNotice) await faults.sendResponseNotice(notice);
+      if (notice.beforeSend && !await notice.beforeSend()) throw apiError('Obsolete notice', 409, { noticeObsolete: true });
+      notices.push(clone(safe));
+      noticeLedger.set(notice.key, { state: 'sent', sentAt: new Date(clock.value) });
+      return { sent: true };
+    },
+    getResponseNoticeStatus: async (key) => {
+      if (faults.getResponseNoticeStatus) await faults.getResponseNoticeStatus(key);
+      return clone(noticeLedger.get(key) || null);
+    }
+  };
   let manager = createTemporaryVipManager(managerOptions);
   const duration = options.duration || { durationAmount: 7, durationUnit: 'days', durationSeconds: 604800 };
-  await store.insert('reward', 'reward1', { rewardId: 'reward1', broadcasterId: '99', title: '7 Day VIP', cost: 50000, prompt: '', enabled: true, paused: false, ...duration });
+  await store.insert('reward', 'reward1', { rewardId: 'reward1', broadcasterId: '99', title: '7 Day VIP', cost: 50000, prompt: '', enabled: true, paused: false,
+    ...(options.responses ? { responses: options.responses } : {}), ...duration });
   rewards.set('reward1', { id: 'reward1', title: '7 Day VIP', cost: 50000, prompt: '', is_enabled: true, is_paused: false, should_redemptions_skip_request_queue: false });
   function event(id = 'redeem1', userId = '11', timestamp = new Date(clock.value)) {
     const row = { id, broadcaster_user_id: '99', broadcaster_id: '99', user_id: userId,
@@ -87,9 +116,22 @@ async function fixture(options = {}) {
     requests.set(id, clone(row));
     return row;
   }
-  return { clock, store, vips, rewards, requests, calls, faults, api, user, event, manager,
+  return { clock, store, vips, rewards, requests, calls, faults, api, user, event, manager, notices, noticeLedger,
     restart() { manager.quiesce(); manager = createTemporaryVipManager(managerOptions); this.manager = manager; return manager; },
     count(method) { return calls.filter((call) => call[0] === method).length; } };
+}
+
+const enabledResponses = () => ({ ...DEFAULT_VIP_RESPONSES, enabled: true });
+const oneMinute = () => ({ durationAmount: 1, durationUnit: 'minutes', durationSeconds: 60 });
+async function legacyConfirmedChange(f, { id = 'redeem2', mode = 'extend', phase = 'confirmed' } = {}) {
+  const previous = await f.store.get('grant', '11');
+  await f.manager.acceptRedemption(f.event(id));
+  await f.store.set('redemption', id, { status: 'granting', phase, mode, baseRevision: previous.revision,
+    baseGrantLastOperationId: previous.lastOperationId, grantedAt: previous.grantedAt, previousExpiresAt: previous.expiresAt,
+    plannedExpiresAt: mode === 'upgrade' ? null : new Date(+previous.expiresAt + 604800000),
+    vipType: mode === 'upgrade' ? 'permanent' : 'temporary', durationAmount: mode === 'upgrade' ? null : 7,
+    durationUnit: mode === 'upgrade' ? null : 'days', durationSeconds: mode === 'upgrade' ? null : 604800,
+    responseSnapshot: undefined, responseCheckPending: false, applied: false });
 }
 
 test('durations support whole minutes, hours, days, and weeks with a 365-day limit', () => {
@@ -122,13 +164,14 @@ test('successful redemption saves expiry before fulfillment and duplicate delive
   assert.equal(f.count('addVip'), 1);
 });
 
-test('repeat redemptions extend one persistent expiry and do not add another VIP', async () => {
+test('repeat redemptions are refunded without extending the existing expiry', async () => {
   const f = await fixture();
   await f.manager.handleRedemption(f.event());
   const first = +(await f.store.get('grant', '11')).expiresAt;
   f.clock.value += 3600000;
-  await f.manager.handleRedemption(f.event('redeem2'));
-  assert.equal(+(await f.store.get('grant', '11')).expiresAt, first + 7 * 86400000);
+  assert.equal((await f.manager.handleRedemption(f.event('redeem2'))).status, 'refunded');
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, first);
+  assert.equal((await f.store.get('redemption', 'redeem2')).failureReason, 'alreadyTemporary');
   assert.equal(f.count('addVip'), 1);
 });
 
@@ -268,15 +311,10 @@ test('a delayed one-minute grant receives a full minute after a rate-limit retry
   assert.equal(f.vips.has('11'), true);
 });
 
-test('prepared extension cannot fulfill after someone removed the VIP on Twitch', async () => {
+test('an unapplied legacy prepared extension refunds instead of becoming a later VIP', async () => {
   const f = await fixture();
   await f.manager.handleRedemption(f.event());
-  let crashed = false;
-  f.store.fault = (stage, kind, _id, patch) => {
-    if (!crashed && stage === 'after' && kind === 'redemption' && patch.phase === 'prepared') { crashed = true; throw new Error('crash'); }
-  };
-  await assert.rejects(f.manager.handleRedemption(f.event('redeem2')), /crash/);
-  f.store.fault = null;
+  await legacyConfirmedChange(f, { phase: 'prepared' });
   f.vips.delete('11');
   await f.restart().runMaintenance({ scan: false });
   assert.equal((await f.store.get('redemption', 'redeem2')).status, 'refunded');
@@ -284,12 +322,14 @@ test('prepared extension cannot fulfill after someone removed the VIP on Twitch'
   assert.equal(f.count('addVip'), 1);
 });
 
-test('external cancellation reverses an extension without removing the original VIP', async () => {
+test('external cancellation still reverses a historically confirmed extension', async () => {
   const f = await fixture();
   await f.manager.handleRedemption(f.event());
   const original = +(await f.store.get('grant', '11')).expiresAt;
   f.faults.updateRedemption = () => { throw apiError('Unavailable', 503, { deliveryState: 'UNKNOWN' }); };
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2'))).status, 'fulfill_pending');
+  await legacyConfirmedChange(f);
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', 'redeem2')).status, 'fulfill_pending');
   f.requests.get('redeem2').status = 'CANCELED';
   f.clock.value += 60000;
   await f.manager.runMaintenance({ scan: false });
@@ -320,7 +360,8 @@ test('canceled extension rollback is idempotent when its receipt checkpoint fail
   await f.manager.handleRedemption(f.event());
   const original = +(await f.store.get('grant', '11')).expiresAt;
   f.faults.updateRedemption = () => { throw apiError('Unavailable', 503, { deliveryState: 'UNKNOWN' }); };
-  await f.manager.handleRedemption(f.event('redeem2'));
+  await legacyConfirmedChange(f);
+  await f.manager.runMaintenance({ scan: false });
   f.requests.get('redeem2').status = 'CANCELED';
   let crashed = false;
   f.store.fault = (stage, kind, id, patch) => {
@@ -533,27 +574,29 @@ test('Permanent VIP repeats and existing untracked badges refund without taking 
   assert.equal(f.vips.has('12'), true);
 });
 
-test('Permanent VIP reward upgrades an owned Temporary VIP without another Add VIP call', async () => {
+test('Permanent VIP reward refunds while Temporary VIP is active without upgrading it', async () => {
   const f = await fixture();
   await f.manager.handleRedemption(f.event());
   f.clock.value += 60000;
   await permanentReward(f);
-  assert.equal((await f.manager.handleRedemption(f.event('upgrade'))).status, 'fulfilled');
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  assert.equal((await f.manager.handleRedemption(f.event('upgrade'))).status, 'refunded');
   const grant = await f.store.get('grant', '11');
-  assert.equal(grant.vipType, 'permanent');
-  assert.equal(grant.expiresAt, null);
-  assert.equal((await f.store.get('redemption', 'upgrade')).mode, 'upgrade');
+  assert.equal(grant.vipType, 'temporary');
+  assert.equal(+grant.expiresAt, expiry);
+  assert.equal((await f.store.get('redemption', 'upgrade')).failureReason, 'alreadyTemporary');
   assert.equal(f.count('addVip'), 1);
 });
 
-test('canceling a pending permanent upgrade restores its prior temporary expiry exactly', async () => {
+test('canceling a historically confirmed permanent upgrade still restores its temporary expiry', async () => {
   const f = await fixture();
   await f.manager.handleRedemption(f.event());
   const expiry = +(await f.store.get('grant', '11')).expiresAt;
   f.clock.value += 60000;
   await permanentReward(f);
   f.faults.updateRedemption = () => { throw apiError('Settlement unavailable', 503, { deliveryState: 'UNKNOWN' }); };
-  await f.manager.handleRedemption(f.event('upgrade'));
+  await legacyConfirmedChange(f, { id: 'upgrade', mode: 'upgrade' });
+  await f.manager.runMaintenance({ scan: false });
   assert.equal((await f.store.get('grant', '11')).vipType, 'permanent');
   f.requests.get('upgrade').status = 'CANCELED';
   f.clock.value += 60000;
@@ -854,4 +897,388 @@ test('a mismatched exact redemption identity remains Unknown and cannot be confi
   assert.match(checked.operation.recovery.redemptionError, /identity does not match/);
   assert.equal(checked.operation.canConfirm, false);
   assert.equal(checked.operation.canRetry, false);
+});
+
+test('concurrent rewards cannot stack while the first VIP awaits fulfillment', async () => {
+  const f = await fixture();
+  f.faults.updateRedemption = (_reward, id, status) => {
+    if (id === 'redeem1' && status === 'FULFILLED') throw apiError('Queue unavailable', 503, { deliveryState: 'UNKNOWN' });
+  };
+  const results = await Promise.all([f.manager.handleRedemption(f.event()), f.manager.handleRedemption(f.event('redeem2'))]);
+  assert.equal(results[0].status, 'fulfill_pending');
+  assert.equal(results[1].status, 'refunded');
+  assert.equal(results[1].failureReason, 'alreadyTemporary');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, f.clock.value + 604800000);
+});
+
+test('late backlog redemption stays ineligible after multiple VIP terms have ended', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  const start = f.clock.value;
+  await f.manager.handleRedemption(f.event());
+  const missed = f.event('missed', '11', new Date(start + 30000));
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  await f.manager.handleRedemption(f.event('later'));
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  const result = await f.restart().handleRedemption(missed);
+  assert.equal(result.status, 'refunded');
+  assert.equal(result.failureReason, 'alreadyTemporary');
+  const blocked = (await f.store.get('redemption', 'missed')).eligibilityAtRedemption;
+  assert.equal(blocked.remainingSeconds, 30);
+  assert.equal(+blocked.checkedAt, start + 30000);
+  assert.equal(f.count('addVip'), 2);
+  assert.equal((await f.manager.handleRedemption(f.event('new-after-expiry'))).status, 'fulfilled');
+  assert.equal(f.count('addVip'), 3);
+});
+
+test('bounded eligibility history refunds requests too old to establish eligibility safely', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  const history = Array.from({ length: MAX_ELIGIBILITY_HISTORY }, (_, index) => {
+    const start = f.clock.value - (MAX_ELIGIBILITY_HISTORY - index + 1) * 120000;
+    return { vipType: 'temporary', startedAt: new Date(start), endedAt: new Date(start + 60000), expiresAt: new Date(start + 60000), operationId: `old-${index}` };
+  });
+  await f.store.set('grant', '11', { userId: '11', broadcasterId: '99', managed: false, vipType: 'temporary', status: 'expired',
+    grantedAt: new Date(f.clock.value - 60000), expiresAt: new Date(f.clock.value - 30000), revokedAt: new Date(f.clock.value - 30000),
+    revision: 3, lastOperationId: 'previous', eligibilityHistory: history });
+  await f.manager.handleRedemption(f.event());
+  const saved = await f.store.get('grant', '11');
+  assert.equal(saved.eligibilityHistory.length, MAX_ELIGIBILITY_HISTORY);
+  assert.equal(+saved.eligibilityHistoryFloor, +history[0].endedAt);
+  const old = await f.manager.handleRedemption(f.event('very-old', '11', new Date(+history[0].startedAt + 1000)));
+  assert.equal(old.status, 'refunded');
+  assert.equal((await f.store.get('redemption', 'very-old')).eligibilityAtRedemption.basis, 'history_unavailable');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('pending removal cannot turn a reward into a future queued VIP', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 61000;
+  f.vips.delete('11');
+  await f.store.set('grant', '11', { status: 'revoke_pending', availableAt: new Date(f.clock.value + 60000) });
+  const result = await f.manager.handleRedemption(f.event('redeem2'));
+  assert.equal(result.status, 'refunded');
+  assert.equal((await f.store.get('redemption', 'redeem2')).eligibilityAtRedemption.basis, 'removal_pending');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal((await f.store.get('grant', '11')).status, 'revoke_pending');
+});
+
+test('unapplied legacy upgrade refunds while explicit manual changes still work', async () => {
+  const f = await fixture();
+  await f.manager.handleRedemption(f.event());
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  await legacyConfirmedChange(f, { mode: 'upgrade', phase: 'prepared' });
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', 'redeem2')).status, 'refunded');
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry);
+  await f.manager.extend('11', { durationAmount: 1, durationUnit: 'hours' });
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry + 3600000);
+  await f.manager.makePermanent('11');
+  assert.equal((await f.store.get('grant', '11')).vipType, 'permanent');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('an external badge after an expired saved grant is classified Permanent VIP', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  f.vips.set('11', f.user('11'));
+  const result = await f.manager.handleRedemption(f.event('redeem2'));
+  assert.equal(result.failureReason, 'alreadyPermanent');
+  assert.equal(result.status, 'refunded');
+  assert.equal((await f.store.get('grant', '11')).status, 'expired');
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('review of an ineligible refund cannot freeze a different confirmed VIP expiry', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  f.faults.updateRedemption = (_reward, id, status) => {
+    if (status === 'CANCELED') {
+      f.requests.get(id).status = 'FULFILLED';
+      throw apiError('Request was fulfilled elsewhere', 404);
+    }
+  };
+  assert.equal((await f.manager.handleRedemption(f.event('redeem2'))).status, 'refund_pending');
+  assert.equal((await f.manager.retryRedemption('redeem2')).operation.status, 'review');
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('grant', '11')).status, 'expired');
+  assert.equal(f.vips.has('11'), false);
+  assert.equal((await f.store.get('redemption', 'redeem2')).status, 'review');
+});
+
+test('new rewards enable response defaults while legacy configuration and receipts stay silent', async () => {
+  const config = normalizeReward({ title: 'VIP', cost: 100, durationAmount: 7, durationUnit: 'days' });
+  assert.equal(config.responses.enabled, true);
+  assert.equal(normalizeReward({ title: 'Updated' }, { ...config, responses: undefined }).responses.enabled, false);
+  const f = await fixture();
+  await f.manager.acceptRedemption(f.event());
+  await f.store.set('redemption', 'redeem1', { responseSnapshot: undefined });
+  await f.manager.updateReward('reward1', { responses: enabledResponses() });
+  await f.manager.runMaintenance({ scan: false });
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 0);
+  assert.equal((await f.store.list('notice')).length, 0);
+  assert.equal((await f.manager.getState()).responseDefaults.success, DEFAULT_VIP_RESPONSES.success);
+});
+
+test('a success response waits for fulfillment and sends once across duplicate delivery and restart', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  f.faults.updateRedemption = () => { throw apiError('Queue unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  const event = f.event();
+  assert.equal((await f.manager.handleRedemption(event)).status, 'fulfill_pending');
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 0);
+  delete f.faults.updateRedemption;
+  f.clock.value += 30000;
+  await f.manager.runMaintenance({ scan: false });
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].outcome, 'success');
+  assert.equal(f.notices[0].key, 'vip-response:test:99:redeem1:success');
+  assert.match(f.notices[0].text, /@viewer11.*Temporary VIP.*7 days/);
+  await f.restart().handleRedemption(event);
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+});
+
+test('refund responses use confirmed points status and suppress an obsolete pending response', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  f.faults.addVip = () => { throw apiError('No available slots', 409); };
+  f.faults.updateRedemption = () => { throw apiError('Refund unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  assert.equal((await f.manager.handleRedemption(f.event())).status, 'refund_pending');
+  assert.equal((await f.store.get('notice', 'redeem1:refundPending')).status, 'pending');
+  assert.equal(await f.store.get('notice', 'redeem1:failed'), null);
+  delete f.faults.updateRedemption;
+  f.clock.value += 30000;
+  await f.manager.runMaintenance({ scan: false });
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].outcome, 'failed');
+  assert.equal((await f.store.get('notice', 'redeem1:refundPending')).status, 'superseded');
+  assert.equal(f.requests.get('redeem1').status, 'CANCELED');
+});
+
+test('an ineligible response freezes requested entitlement and the blocking VIP timing', async () => {
+  const responses = { ...enabledResponses(), alreadyTemporary: '@{user}: requested {vip_type} / {duration}; {remaining} remained until {expires_at}. {points} refunded.' };
+  const f = await fixture({ responses });
+  await f.manager.handleRedemption(f.event());
+  f.clock.value += 3600000;
+  await f.manager.updateReward('reward1', { vipType: 'permanent', title: 'Permanent VIP' });
+  await f.manager.handleRedemption(f.event('redeem2'));
+  const expectedRemaining = 604800 - 3600;
+  assert.equal((await f.store.get('redemption', 'redeem2')).eligibilityAtRedemption.remainingSeconds, expectedRemaining);
+  await f.manager.flushResponseNotices();
+  const response = f.notices.find((notice) => notice.outcome === 'alreadyTemporary');
+  assert.match(response.text, /requested Permanent VIP/);
+  assert.match(response.text, /6 days/);
+  assert.match(response.text, /UTC/);
+  assert.match(response.text, /50,000 refunded/);
+});
+
+test('saved template changes affect new receipts while disabling or blanking stops queued responses', async () => {
+  const f = await fixture({ responses: { ...enabledResponses(), success: '@{user} original message' } });
+  await f.manager.handleRedemption(f.event());
+  await f.manager.updateReward('reward1', { responses: { success: '@{user} revised message' } });
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices[0].text, '@viewer11 original message');
+  await f.manager.handleRedemption(f.event('redeem2', '12'));
+  await f.manager.updateReward('reward1', { responses: { enabled: false } });
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem2:success')).status, 'superseded');
+  await f.manager.updateReward('reward1', { responses: { enabled: true } });
+  await f.manager.handleRedemption(f.event('redeem3', '13'));
+  await f.manager.updateReward('reward1', { responses: { success: '' } });
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem3:success')).status, 'superseded');
+  assert.equal(f.notices.length, 1);
+});
+
+test('a known-unsent chat failure retries without changing the fulfilled VIP receipt', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.handleRedemption(f.event());
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  f.faults.sendResponseNotice = () => { throw apiError('Pacing gate busy', 429, { retryAfterMs: 4000 }); };
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'pending');
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry);
+  delete f.faults.sendResponseNotice;
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 0);
+  f.clock.value += 4000;
+  await f.restart().flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('unknown chat delivery stays held until an explicit definitely-unsent ledger resolution', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.handleRedemption(f.event());
+  f.faults.sendResponseNotice = () => { throw apiError('Lost chat acknowledgement', 502, { deliveryState: 'UNKNOWN' }); };
+  await f.manager.flushResponseNotices();
+  const key = (await f.store.get('notice', 'redeem1:success')).key;
+  delete f.faults.sendResponseNotice;
+  f.clock.value += 30000;
+  await f.restart().flushResponseNotices();
+  assert.equal(f.count('sendResponseNotice'), 1);
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'unknown');
+  f.noticeLedger.set(key, { state: 'not_sent' });
+  f.clock.value += 30000;
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'sent');
+});
+
+test('chat success checkpoint recovery and closed Diagnostics delivery never resend', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.handleRedemption(f.event());
+  let fail = true;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (fail && stage === 'before' && kind === 'notice' && patch.status === 'sent') { fail = false; throw new Error('Checkpoint unavailable'); }
+  };
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'unknown');
+  f.store.fault = null;
+  f.clock.value += 30000;
+  await f.restart().flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'sent');
+  assert.equal(f.notices.length, 1);
+  await f.manager.handleRedemption(f.event('redeem2', '12'));
+  const notice = await f.store.get('notice', 'redeem2:success');
+  await f.store.set('notice', notice.id, { status: 'unknown', availableAt: null });
+  f.noticeLedger.set(notice.key, { state: 'not_sent', recoveryClosed: true });
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', notice.id)).status, 'superseded');
+  assert.equal(f.notices.length, 1);
+});
+
+test('slow chat delivery cannot hold expiry and cannot announce a badge after it expires', async () => {
+  const f = await fixture({ responses: enabledResponses(), duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  let release, began;
+  const entered = new Promise((resolve) => { began = resolve; });
+  f.faults.sendResponseNotice = () => new Promise((resolve) => { release = resolve; began(); });
+  const sending = f.manager.flushResponseNotices();
+  await entered;
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+  release();
+  await sending;
+  assert.equal(f.notices.length, 0);
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'superseded');
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
+});
+
+test('success messaging verifies live membership and rechecks changes during that network read', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.handleRedemption(f.event());
+  f.faults.getVip = () => { throw apiError('Membership unavailable', 503); };
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'pending');
+  assert.equal(f.notices.length, 0);
+  delete f.faults.getVip;
+  f.vips.delete('11');
+  f.clock.value += 30000;
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'superseded');
+  await f.manager.handleRedemption(f.event('redeem2', '12'));
+  const getVip = f.api.getVip;
+  let once = true;
+  f.api.getVip = async (id) => {
+    const result = await getVip(id);
+    if (once && id === '12') { once = false; await f.manager.revoke('12'); }
+    return result;
+  };
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 0);
+  assert.equal((await f.store.get('notice', 'redeem2:success')).status, 'superseded');
+});
+
+test('retired unknown and backed-off notice batches do not starve a new due response', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  for (let index = 0; index < 101; index++) {
+    await f.store.insert('notice', `unknown-${index}`, { status: 'unknown', key: `old-${index}`, availableAt: null,
+      expiresAt: new Date(f.clock.value - 1) });
+    await f.store.insert('notice', `backoff-${index}`, { status: 'pending', availableAt: new Date(f.clock.value + 60000),
+      expiresAt: new Date(f.clock.value + NOTICE_LIFETIME_MS) });
+  }
+  await f.manager.handleRedemption(f.event());
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal((await f.store.get('notice', 'unknown-0')).status, 'unknown_expired');
+  assert.match((await f.store.get('notice', 'unknown-0')).lastError, /unconfirmed/);
+  await f.manager.flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'unknown-100')).status, 'unknown_expired');
+  assert.equal(f.notices.length, 1);
+});
+
+test('delayed staging keeps the original outcome deadline and late refunds get their own window', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.updateReward('reward1', { vipType: 'permanent' });
+  const insert = f.store.insert;
+  f.store.insert = async (kind, ...args) => { if (kind === 'notice') throw new Error('Notice database unavailable'); return insert.call(f.store, kind, ...args); };
+  await f.manager.handleRedemption(f.event());
+  const completedAt = +(await f.store.get('redemption', 'redeem1')).completedAt;
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
+  f.store.insert = insert;
+  f.clock.value += NOTICE_LIFETIME_MS + 1;
+  await f.restart().runMaintenance({ scan: false });
+  await f.manager.flushResponseNotices();
+  const notice = await f.store.get('notice', 'redeem1:success');
+  assert.equal(+notice.expiresAt, completedAt + NOTICE_LIFETIME_MS);
+  assert.equal(notice.status, 'expired');
+  assert.equal(f.notices.length, 0);
+  f.faults.updateRedemption = () => { throw apiError('Refund unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  await f.manager.handleRedemption(f.event('redeem2'));
+  const pendingDeadline = +(await f.store.get('notice', 'redeem2:refundPending')).expiresAt;
+  f.clock.value += 3600000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(+(await f.store.get('notice', 'redeem2:refundPending')).expiresAt, pendingDeadline);
+  delete f.faults.updateRedemption;
+  await f.manager.retryRedemption('redeem2');
+  assert.equal(+(await f.store.get('notice', 'redeem2:alreadyPermanent')).expiresAt, f.clock.value + NOTICE_LIFETIME_MS);
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].outcome, 'alreadyPermanent');
+});
+
+test('a review response is suppressed once explicit confirmation fulfills the request', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await unknownAssignment(f);
+  assert.equal((await f.store.get('notice', 'redeem1:review')).status, 'pending');
+  const checked = await f.manager.verifyRedemption('redeem1');
+  await f.manager.confirmRedemption('redeem1', { confirmed: true, verificationId: checked.operation.recovery.verificationId });
+  await f.manager.flushResponseNotices();
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.notices[0].outcome, 'success');
+  assert.equal((await f.store.get('notice', 'redeem1:review')).status, 'superseded');
+});
+
+test('retiring uncertain chat after its deadline still honors known sent or unsent ledger evidence', async () => {
+  const f = await fixture({ responses: enabledResponses() });
+  await f.manager.handleRedemption(f.event());
+  let once = true;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (once && stage === 'before' && kind === 'notice' && patch.status === 'sent') { once = false; throw new Error('Checkpoint lost'); }
+  };
+  await f.manager.flushResponseNotices();
+  f.store.fault = null;
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'unknown');
+  await f.manager.handleRedemption(f.event('redeem2', '12'));
+  const unsent = await f.store.get('notice', 'redeem2:success');
+  await f.store.set('notice', unsent.id, { status: 'sending' });
+  f.noticeLedger.set(unsent.key, { state: 'not_sent' });
+  f.clock.value += NOTICE_LIFETIME_MS + 1;
+  await f.restart().flushResponseNotices();
+  assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'sent');
+  assert.equal((await f.store.get('notice', unsent.id)).status, 'expired');
+  assert.equal(f.notices.length, 1);
+  assert.equal(f.count('sendResponseNotice'), 1);
 });

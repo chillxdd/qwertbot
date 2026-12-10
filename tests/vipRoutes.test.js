@@ -93,6 +93,50 @@ test('reward create and update allow only reward settings including the VIP type
   ]);
 });
 
+test('reward routes accept normalized response settings and preserve partial patches without client state', async () => {
+  const calls = [];
+  const { invoke } = fixture({ manager: {
+    createReward: async (input) => { calls.push(['create', input]); return {}; },
+    updateReward: async (id, input) => { calls.push(['update', id, input]); return {}; }
+  } });
+  const create = await invoke('/vips/rewards', { body: { title: 'VIP', cost: 5000,
+    responses: { enabled: true, success: ' Hello\r\n{user}! ', failed: '' },
+    responseSnapshot: { enabled: false }, notices: [{ sent: true }], actor: 'owner' } });
+  const update = await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' },
+    body: { responses: { enabled: false, review: '' }, responseSnapshot: { enabled: true } } });
+  assert.equal(create.statusCode, 200); assert.equal(update.statusCode, 200);
+  assert.deepEqual(calls, [
+    ['create', { title: 'VIP', cost: 5000, responses: { enabled: true, success: 'Hello {user}!', failed: '' } }],
+    ['update', 'reward-1', { responses: { enabled: false, review: '' } }]
+  ]);
+});
+
+test('reward response settings reject nested arrays, unknown state fields and unsupported templates before mutations', async () => {
+  let calls = 0;
+  const { invoke } = fixture({ manager: { createReward: async () => { calls += 1; }, updateReward: async () => { calls += 1; } } });
+  for (const responses of [null, [], 'text', false, { enabled: 'false' }, { success: ['hello'] },
+    { success: { text: 'hello' } }, { sendNow: true }, { alreadyTemporary: null },
+    { deliveryState: 'confirmed' }, { success: '{access_token}' }, { success: '/vip {user}' },
+    { success: '😀'.repeat(501) }, JSON.parse('{"__proto__":{"enabled":true}}')]) {
+    for (const path of ['/vips/rewards', '/vips/rewards/:rewardId']) {
+      const res = await invoke(path, { params: { rewardId: 'reward-1' }, body: { responses } });
+      assert.equal(res.statusCode, 400); assert.equal(res.body.code, 'VIP_VALIDATION_ERROR');
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test('response configuration still requires a moderator session and database and exposes no send endpoint', async () => {
+  let calls = 0;
+  const manager = { updateReward: async () => { calls += 1; } };
+  const { routes, invoke } = fixture({ manager });
+  const request = { params: { rewardId: 'reward-1' }, body: { responses: { enabled: true, success: 'Hello {user}!' } } };
+  assert.equal((await invoke('/vips/rewards/:rewardId', { ...request, headers: { cookie: 'sqwert_mod_session=forged' } })).statusCode, 401);
+  assert.equal((await fixture({ connected: false, manager }).invoke('/vips/rewards/:rewardId', request)).statusCode, 503);
+  assert.equal(calls, 0);
+  assert.equal(routes.some((route) => /response|notice|send/.test(route.path)), false);
+});
+
 test('unknown VIP type and invalid JSON object bodies are rejected before calling the manager', async () => {
   let calls = 0;
   const { invoke } = fixture({ manager: {

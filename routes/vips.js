@@ -1,5 +1,7 @@
 'use strict';
 
+const { validateVipResponsePatch } = require('../services/vipResponses');
+
 // These are WebUI controls only. No equivalent chat command is registered.
 function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVipManager }) {
   const unavailable = (res) => res.status(503).json({ success: false,
@@ -55,7 +57,8 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
   function rewardInput(req) {
     const input = body(req);
     return { ...pick(input, ['title', 'prompt', 'cost', 'durationAmount', 'durationUnit',
-      'enabled', 'paused', 'globalCooldownSeconds', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input) };
+      'enabled', 'paused', 'globalCooldownSeconds', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input),
+      ...(Object.hasOwn(input, 'responses') ? { responses: validateVipResponsePatch(input.responses) } : {}) };
   }
   const duration = (req) => pick(body(req), ['durationAmount', 'durationUnit']);
   function grantInput(req) {

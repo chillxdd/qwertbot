@@ -17,6 +17,7 @@ const { createTwitchConnectionController } = require('./services/twitchConnectio
 const { createYouTubeManager } = require('./services/youtubeManager');
 const { createTemporaryVipManager } = require('./services/temporaryVips');
 const { createTwitchVipApi } = require('./services/twitchVipApi');
+const { createVipResponseSender } = require('./services/vipResponseSender');
 const { getStoredBroadcasterAuth } = require('./services/twitchBroadcasterAuth');
 const { configureSharedRateGate, cancelAllGeminiRequests, getGeminiClientStatus, HARD_MAX_REQUESTS_PER_MINUTE } = require('./services/geminiClient');
 const { stopTemporaryPinTimer } = require('./services/twitchChat');
@@ -138,10 +139,17 @@ async function getVipBroadcasterId() {
   return String(auth?.username || '').toLowerCase() === channelName
     ? String(auth?.twitchUserId || '') : '';
 }
+const vipResponseSender = channelName ? createVipResponseSender({
+  channelName,
+  getBroadcasterId: getVipBroadcasterId,
+  sendMessage: (channel, message) => chatClientProxy.say(channel, message)
+}) : null;
 const vipManager = channelName ? createTemporaryVipManager({
   channelName,
   getBroadcasterId: getVipBroadcasterId,
-  api: createTwitchVipApi({ getBroadcasterId: getVipBroadcasterId })
+  api: createTwitchVipApi({ getBroadcasterId: getVipBroadcasterId }),
+  sendResponseNotice: vipResponseSender.sendResponseNotice,
+  getResponseNoticeStatus: vipResponseSender.getResponseNoticeStatus
 }) : null;
 
 const twitchConnection = createTwitchConnectionController({

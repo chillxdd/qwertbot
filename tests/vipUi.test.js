@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { DEFAULT_VIP_RESPONSES, renderVipResponse, validateVipResponsePatch } = require('../services/vipResponses');
 const html = fs.readFileSync(path.join(__dirname, '../views/admin.html'), 'utf8');
 const uiSource = fs.readFileSync(path.join(__dirname, '../webui/sections/vips.js'), 'utf8');
 const uiModule = import(`data:text/javascript;base64,${Buffer.from(uiSource).toString('base64')}`);
@@ -220,5 +221,120 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert.match(f.$('vipRedemptionsBody').innerHTML, /Shared moderator session/);
     assert.match(f.$('vipRedemptionsBody').innerHTML, /individual moderator identity is not recorded/);
     assert(!f.action('confirm-redemption', 'complete1'));
+  });
+
+  await t.test('new rewards enable chat defaults, local preview makes no request, and blank outcomes stay silent', async (t) => {
+    const f = await fixture(t);
+    await f.$('vipCreateRewardBtn').emit('click');
+    assert.equal(f.$('vipResponsesEnabled').checked, true);
+    assert.match(f.$('vipRewardPrompt').value, /wait.*expire/i);
+    assert.equal(f.$('vipResponseAlreadyTemporary').value, DEFAULT_VIP_RESPONSES.alreadyTemporary);
+    assert.equal(f.$('vipResponseAlreadyPermanent').value, DEFAULT_VIP_RESPONSES.alreadyPermanent);
+    assert.match(f.$('vipResponsePreview').textContent, /@exampleviewer/);
+    f.$('vipRewardCost').value = '25000';
+    f.$('vipResponseSuccess').value = ''; await f.$('vipResponseSuccess').emit('input');
+    assert.match(f.$('vipResponsePreview').textContent, /silent.*blank/);
+    assert.equal(f.calls.length, 0);
+    f.$('vipResponseReview').value = 'Review for @{user}: {reward}';
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    assert.equal(f.calls[0].body.responses.enabled, true);
+    assert.equal(f.calls[0].body.responses.success, '');
+    assert.equal(f.calls[0].body.responses.review, 'Review for @{user}: {reward}');
+    assert.equal(f.calls[0].url, '/vips/rewards');
+  });
+
+  await t.test('legacy rewards remain silent until enabled and retain saved descriptions with a stale-default hint', async (t) => {
+    const legacyPrompt = 'Temporary VIP access. Repeat redemptions extend your remaining VIP time.';
+    const f = await fixture(t, { rewards: [{ rewardId: 'legacy', title: 'Legacy VIP', prompt: legacyPrompt, cost: 5000, configured: true, durationAmount: 7, durationUnit: 'days' }] });
+    await f.clickAction('edit-reward', 'legacy');
+    assert.equal(f.$('vipResponsesEnabled').checked, false);
+    assert.match(f.$('vipResponsePreview').textContent, /responses are off/);
+    assert.equal(f.$('vipRewardPrompt').value, legacyPrompt);
+    assert.equal(f.$('vipRewardDescriptionNotice').hidden, false);
+    assert.match(f.$('vipRewardDescriptionNotice').textContent, /now require no active VIP/);
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    assert.equal(f.calls[0].body.responses.enabled, false);
+    assert.equal(f.calls[0].body.prompt, legacyPrompt);
+    assert.equal(f.calls[0].method, 'PATCH');
+  });
+
+  await t.test('editing an existing reward preserves enabled state, custom response text, and intentionally blank fields', async (t) => {
+    const responses = { enabled: false, success: '', alreadyTemporary: 'Wait {remaining}; refund confirmed.', alreadyPermanent: '', failed: 'Refunded @{user}.', review: 'Please review {reward}.', refundPending: 'Awaiting refund for {display_name}.' };
+    const f = await fixture(t, { rewards: [{ rewardId: 'configured', title: 'Custom VIP', prompt: 'My custom description.', cost: 123, configured: true, vipType: 'permanent', responses }] });
+    await f.clickAction('edit-reward', 'configured');
+    assert.equal(f.$('vipResponseSuccess').value, ''); assert.equal(f.$('vipResponseAlreadyTemporary').value, responses.alreadyTemporary);
+    f.$('vipRewardCost').value = '456';
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    assert.deepEqual(f.calls[0].body.responses, responses);
+    assert.equal(f.calls[0].body.prompt, 'My custom description.');
+  });
+
+  await t.test('response preview handles Unicode, clips token expansion safely, and rejects malformed templates and commands', async (t) => {
+    const f = await fixture(t);
+    await f.$('vipCreateRewardBtn').emit('click'); f.$('vipRewardCost').value = '1000';
+    f.$('vipRewardTitle').value = 'A deliberately long reward title';
+    f.$('vipResponseSuccess').value = `${'🙂'.repeat(492)}{reward}`; await f.$('vipResponseSuccess').emit('input');
+    assert.equal(Array.from(f.$('vipResponseSuccess').value).length, 500);
+    assert.equal(Array.from(f.$('vipResponsePreview').textContent).length, 500);
+    assert.equal(f.$('vipResponsePreview').textContent, renderVipResponse({ ...DEFAULT_VIP_RESPONSES, success: f.$('vipResponseSuccess').value }, 'success', { reward: f.$('vipRewardTitle').value }));
+    assert.match(f.$('vipResponsePreviewDetail').textContent, /Shortened/);
+    assert.equal(f.calls.length, 0);
+    f.$('vipResponseSuccess').value = '🙂'.repeat(501);
+    await f.$('vipRewardForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipRewardDialogMessage').textContent, /at most 500/);
+    f.$('vipResponseSuccess').value = 'Hello {unknown}';
+    await f.$('vipRewardForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipRewardDialogMessage').textContent, /unsupported token/);
+    f.$('vipResponseSuccess').value = '/ban viewer';
+    await f.$('vipRewardForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipRewardDialogMessage').textContent, /slash or dot command/);
+    f.$('vipResponseSuccess').value = '🙂'.repeat(500);
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    assert.equal(Array.from(f.calls[0].body.responses.success).length, 500);
+  });
+
+  await t.test('response preview and submitted text match server normalization, variables, and command safeguards', async (t) => {
+    const f = await fixture(t);
+    await f.$('vipCreateRewardBtn').emit('click'); f.$('vipRewardCost').value = '25000';
+    f.$('vipRewardDurationAmount').value = '2'; f.$('vipRewardDurationUnit').value = 'weeks';
+    const template = '  ... @{user}\n{display_name}: {reward} | {vip_type} {duration} | {remaining} {expires_at} | {points} | {reason}\u200b  ';
+    f.$('vipResponseSuccess').value = template; await f.$('vipResponseSuccess').emit('input');
+    const expected = renderVipResponse({ ...DEFAULT_VIP_RESPONSES, success: template }, 'success', {
+      user: 'exampleviewer', display_name: 'ExampleViewer', reward: '7 Day VIP', vip_type: 'temporary',
+      duration: 2 * 7 * 86400, remaining: 2 * 86400 + 3 * 3600, expires_at: '2030-01-08T20:00:00Z', points: 25000
+    });
+    assert.equal(f.$('vipResponsePreview').textContent, expected);
+    assert.equal(f.$('vipResponseSuccessCount').textContent, `${Array.from(validateVipResponsePatch({ success: template }).success).length}/500`);
+    f.$('vipRewardType').value = 'permanent'; await f.$('vipRewardType').emit('change');
+    f.$('vipResponseAlreadyTemporary').value = '{vip_type} / {duration} / {remaining} / {expires_at}';
+    f.$('vipResponsePreviewType').value = 'alreadyTemporary'; await f.$('vipResponsePreviewType').emit('change');
+    assert.equal(f.$('vipResponsePreview').textContent, renderVipResponse({ ...DEFAULT_VIP_RESPONSES, alreadyTemporary: f.$('vipResponseAlreadyTemporary').value }, 'alreadyTemporary', {
+      vip_type: 'permanent', remaining: 2 * 86400 + 3 * 3600, expires_at: '2030-01-08T20:00:00Z'
+    }));
+    assert.match(f.$('vipResponsePreview').textContent, /Permanent VIP \/ no automatic expiry \/ 2 days 3 hours/);
+    f.$('vipRewardType').value = 'temporary'; await f.$('vipRewardType').emit('change');
+    f.$('vipResponsePreviewType').value = 'success'; await f.$('vipResponsePreviewType').emit('change');
+    f.$('vipResponseSuccess').value = '\u200b /123';
+    await f.$('vipRewardForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipRewardDialogMessage').textContent, /slash or dot command/);
+    f.$('vipResponseSuccess').value = '{reward}'; f.$('vipRewardTitle').value = '.ban viewer'; await f.$('vipResponseSuccess').emit('input');
+    assert.match(f.$('vipResponsePreview').textContent, /would be silent/); assert.equal(f.calls.length, 0);
+    f.$('vipResponseSuccess').value = template; f.$('vipRewardTitle').value = '7 Day VIP'; await f.$('vipResponseSuccess').emit('input');
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    assert.equal(f.calls[0].body.responses.success, validateVipResponsePatch({ success: template }).success);
+  });
+
+  await t.test('chat delivery failures stay separate from a fulfilled VIP result', async (t) => {
+    const f = await fixture(t, { redemptions: [{ redemptionId: 'delivered-vip', username: 'viewer', rewardTitle: 'VIP', vipType: 'permanent', status: 'fulfilled', canRetry: false, canReject: false, canConfirm: false, responseNotices: [
+      { outcome: 'success', status: 'unknown', lastError: '<script>Network result unconfirmed</script>' },
+      { outcome: 'review', status: 'unknown_expired', lastError: 'Delivery could not be confirmed. Its delivery window ended; no automatic resend.' },
+      { outcome: 'refundPending', status: 'expired' }
+    ] }] });
+    assert.match(f.$('vipRedemptionsBody').innerHTML, />Fulfilled</);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Chat response delivery/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Delivery unconfirmed/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Unconfirmed · delivery window closed/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /no automatic resend/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Expired without sending/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Chat delivery is separate from the VIP and refund result/);
+    assert(!f.$('vipRedemptionsBody').innerHTML.includes('<script>'));
+    assert(!f.action('retry-redemption', 'delivered-vip'));
+    assert.equal(f.$('vipAttentionCount').textContent, 0);
   });
 });
