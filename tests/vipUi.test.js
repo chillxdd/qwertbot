@@ -223,12 +223,17 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert(!f.action('confirm-redemption', 'complete1'));
   });
 
-  await t.test('new rewards enable chat defaults, local preview makes no request, and blank outcomes stay silent', async (t) => {
+  await t.test('new rewards inherit shared defaults, custom preview makes no request, and blank outcomes stay silent', async (t) => {
     const f = await fixture(t);
     await f.$('vipCreateRewardBtn').emit('click');
     assert.equal(f.$('vipResponsesEnabled').checked, true);
+    assert.equal(f.$('vipRewardResponseMode').value, 'inherit');
+    assert.equal(f.$('vipRewardCustomResponses').hidden, true);
+    f.$('vipRewardResponseMode').value = 'override'; await f.$('vipRewardResponseMode').emit('change');
+    assert.equal(f.$('vipRewardCustomResponses').hidden, false);
     assert.match(f.$('vipRewardPrompt').value, /wait.*expire/i);
     assert.equal(f.$('vipResponseAlreadyTemporary').value, DEFAULT_VIP_RESPONSES.alreadyTemporary);
+    assert.equal(f.$('vipResponseAlreadySession').value, DEFAULT_VIP_RESPONSES.alreadySession);
     assert.equal(f.$('vipResponseAlreadyPermanent').value, DEFAULT_VIP_RESPONSES.alreadyPermanent);
     assert.match(f.$('vipResponsePreview').textContent, /@exampleviewer/);
     f.$('vipRewardCost').value = '25000';
@@ -259,7 +264,7 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
   });
 
   await t.test('editing an existing reward preserves enabled state, custom response text, and intentionally blank fields', async (t) => {
-    const responses = { enabled: false, success: '', alreadyTemporary: 'Wait {remaining}; refund confirmed.', alreadyPermanent: '', failed: 'Refunded @{user}.', review: 'Please review {reward}.', refundPending: 'Awaiting refund for {display_name}.' };
+    const responses = { ...DEFAULT_VIP_RESPONSES, enabled: false, success: '', alreadyTemporary: 'Wait {remaining}; refund confirmed.', alreadyPermanent: '', failed: 'Refunded @{user}.', review: 'Please review {reward}.', refundPending: 'Awaiting refund for {display_name}.' };
     const f = await fixture(t, { rewards: [{ rewardId: 'configured', title: 'Custom VIP', prompt: 'My custom description.', cost: 123, configured: true, vipType: 'permanent', responses }] });
     await f.clickAction('edit-reward', 'configured');
     assert.equal(f.$('vipResponseSuccess').value, ''); assert.equal(f.$('vipResponseAlreadyTemporary').value, responses.alreadyTemporary);
@@ -272,6 +277,7 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
   await t.test('response preview handles Unicode, clips token expansion safely, and rejects malformed templates and commands', async (t) => {
     const f = await fixture(t);
     await f.$('vipCreateRewardBtn').emit('click'); f.$('vipRewardCost').value = '1000';
+    f.$('vipRewardResponseMode').value = 'override'; await f.$('vipRewardResponseMode').emit('change');
     f.$('vipRewardTitle').value = 'A deliberately long reward title';
     f.$('vipResponseSuccess').value = `${'🙂'.repeat(492)}{reward}`; await f.$('vipResponseSuccess').emit('input');
     assert.equal(Array.from(f.$('vipResponseSuccess').value).length, 500);
@@ -293,6 +299,7 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
   await t.test('response preview and submitted text match server normalization, variables, and command safeguards', async (t) => {
     const f = await fixture(t);
     await f.$('vipCreateRewardBtn').emit('click'); f.$('vipRewardCost').value = '25000';
+    f.$('vipRewardResponseMode').value = 'override'; await f.$('vipRewardResponseMode').emit('change');
     f.$('vipRewardDurationAmount').value = '2'; f.$('vipRewardDurationUnit').value = 'weeks';
     const template = '  ... @{user}\n{display_name}: {reward} | {vip_type} {duration} | {remaining} {expires_at} | {points} | {reason}\u200b  ';
     f.$('vipResponseSuccess').value = template; await f.$('vipResponseSuccess').emit('input');
@@ -336,5 +343,155 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert(!f.$('vipRedemptionsBody').innerHTML.includes('<script>'));
     assert(!f.action('retry-redemption', 'delivered-vip'));
     assert.equal(f.$('vipAttentionCount').textContent, 0);
+  });
+
+  await t.test('First! preset is an unsaved Stream Session reward with a successful-grant quota and inherited responses', async (t) => {
+    const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } }, session: { status: 'offline' } });
+    await f.$('vipFirstPresetBtn').emit('click');
+    assert.equal(f.calls.length, 0); assert.equal(f.$('vipRewardDialog').open, true);
+    assert.equal(f.$('vipRewardTitle').value, 'First!'); assert.equal(f.$('vipRewardCost').value, 1);
+    assert.equal(f.$('vipRewardType').value, 'stream_session'); assert.equal(f.$('vipRewardMaxPerStream').value, 1);
+    assert.equal(f.$('vipRewardDurationFields').hidden, true); assert.equal(f.$('vipRewardDurationAmount').disabled, true);
+    assert.equal(f.$('vipRewardResponseMode').value, 'inherit'); assert.equal(f.$('vipRewardCustomResponses').hidden, true);
+    assert.match(f.$('vipRewardMaxPerStreamLabel').textContent, /Successful VIPs per session/);
+    assert.match(f.$('vipRewardLimitsHelp').textContent, /Refunded attempts that never granted VIP do not use a place/);
+    assert.match(f.$('vipRewardLimitsHelp').textContent, /granted VIP still counts if removed later/);
+    assert.match(f.$('vipRewardDialogMessage').textContent, /No reward has been created/);
+    await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
+    const body = f.calls[0].body;
+    assert.equal(f.calls[0].url, '/vips/rewards'); assert.equal(body.vipType, 'stream_session'); assert.equal(body.maxPerStream, 1);
+    assert.equal(body.responseMode, 'inherit'); assert(!Object.hasOwn(body, 'responses'));
+    assert(!Object.hasOwn(body, 'durationAmount')); assert(!Object.hasOwn(body, 'durationUnit'));
+  });
+
+  await t.test('session status, grace expiry, and automatic reward pauses stay distinct from manual pause controls', async (t) => {
+    const f = await fixture(t, {
+      settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } },
+      session: { sessionId: 'session1', status: 'grace', startedAt: '2026-12-10T10:00:00Z', offlineAt: '2026-12-10T12:00:00Z', graceEndsAt: '2026-12-10T12:05:00Z' },
+      vips: [{ userId: 'session-viewer', username: 'firstviewer', vipType: 'stream_session', status: 'active', managed: true, sessionStatus: 'grace', sessionGraceEndsAt: '2026-12-10T12:05:00Z', canExtend: false, canMakePermanent: true, canRevoke: true }],
+      rewards: [{ rewardId: 'first', title: 'First!', cost: 1, configured: true, vipType: 'stream_session', enabled: true, paused: true, manualPaused: true, autoPausedReason: 'offline', sessionSuccessful: 1, sessionReserved: 0, maxPerStream: 1, responseMode: 'inherit' }],
+      redemptions: [{ redemptionId: 'old-session-request', source: 'redemption', username: 'oldviewer', rewardTitle: 'First!', vipType: 'stream_session', status: 'review', canVerify: true, canConfirm: false, canRetry: false, canReject: true, recovery: { vipStatus: 'present', redemptionStatus: 'UNFULFILLED', sessionStatus: 'live', sessionEligible: false, sessionError: 'The original stream session is not active. <unsafe>' } }]
+    });
+    assert.equal(f.$('vipSessionStatus').textContent, 'RECONNECT GRACE');
+    assert.match(f.$('vipSessionDetail').textContent, /keeps the same session and VIP quota/);
+    assert.equal(f.$('vipSessionCount').textContent, 1); assert.equal(f.$('vipManagedCount').textContent, 0);
+    assert.match(f.$('vipMembersBody').innerHTML, /Stream Session VIP/); assert.match(f.$('vipMembersBody').innerHTML, /Reconnect grace ends/);
+    assert(!f.action('extend', 'session-viewer')); assert(f.action('permanent', 'session-viewer'));
+    assert.match(f.$('vipRewardList').innerHTML, /1 of 1 successful VIPs/);
+    assert.match(f.$('vipRewardList').innerHTML, /Automatically paused while the stream is offline/);
+    assert.match(f.$('vipRewardList').innerHTML, /manual pause is also active/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Stream session eligibility/);
+    assert.match(f.$('vipRedemptionsBody').innerHTML, /Not confirmed for this request/);
+    assert(!f.$('vipRedemptionsBody').innerHTML.includes('<unsafe>')); assert(!f.action('confirm-redemption', 'old-session-request'));
+    f.state.rewards[0].manualPaused = false;
+    f.setResponse({ success: true, reward: { message: 'Manual pause removed. Automatic pause remains.' } });
+    await f.clickAction('pause-reward', 'first'); await until(() => f.calls.length === 1 && !f.$('vipRefreshBtn').disabled);
+    assert.deepEqual(f.calls[0], { url: '/vips/rewards/first', method: 'PATCH', body: { paused: false } });
+    assert.match(f.$('vipRewardList').innerHTML, /Automatically paused/);
+    assert(!f.$('vipRewardList').innerHTML.includes('manual pause is also active'));
+  });
+
+  await t.test('manual Stream Session VIP checks Twitch on submit despite unknown or offline cached status', async (t) => {
+    const f = await fixture(t, { session: { status: 'unknown' } });
+    await f.$('vipGrantBtn').emit('click'); f.$('vipGrantUsername').value = 'viewer';
+    f.$('vipGrantType').value = 'stream_session'; await f.$('vipGrantType').emit('change');
+    assert(f.$('vipGrantDurationFields').hidden); assert.equal(f.$('vipSaveDurationBtn').disabled, false);
+    assert.equal(f.$('vipSaveDurationBtn').textContent, 'Check stream & grant VIP');
+    assert.match(f.$('vipGrantDurationHelp').textContent, /check Twitch before granting/);
+    const refusal = 'Twitch reports the channel is offline. Stream Session VIP was not granted.';
+    f.state.session.status = 'offline'; f.setResponse({ success: false, error: refusal }, 409);
+    await f.$('vipDurationForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveDurationBtn').disabled);
+    assert.deepEqual(f.calls[0], { url: '/vips/grants', method: 'POST', body: { username: 'viewer', vipType: 'stream_session' } });
+    assert.equal(f.$('vipDurationDialog').open, true); assert.equal(f.$('vipDurationDialogMessage').textContent, refusal);
+    assert.equal(f.$('vipMessage').textContent, refusal); assert.equal(f.$('vipSessionStatus').textContent, 'OFFLINE');
+    // Cached offline status must not prevent a fresh, authoritative check on
+    // another submission, including the first grant of a later stream.
+    await f.$('vipDurationForm').emit('submit'); await until(() => f.calls.length === 2 && !f.$('vipSaveDurationBtn').disabled);
+    assert.deepEqual(f.calls[1], f.calls[0]);
+    assert.equal(f.$('vipDurationDialog').open, true); assert.equal(f.$('vipDurationDialogMessage').textContent, refusal);
+    assert.equal(f.$('vipSaveDurationBtn').textContent, 'Check stream & grant VIP');
+  });
+
+  await t.test('Responses & Settings saves grace and shared messages independently while polling preserves both drafts', async (t) => {
+    const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } } });
+    await f.$('vipSettingsTab').emit('click');
+    assert.equal(f.$('vipSettingsView').hidden, false); assert.equal(f.$('vipMembersView').hidden, true);
+    assert.equal(f.$('vipRewardDialog').open, false);
+    f.$('vipReconnectGraceMinutes').value = '61'; await f.$('vipReconnectGraceMinutes').emit('input');
+    await f.$('vipSettingsForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipSettingsMessage').textContent, /0 to 60/);
+    f.$('vipReconnectGraceMinutes').value = '9'; await f.$('vipReconnectGraceMinutes').emit('input');
+    f.$('vipSharedResponseSuccess').value = 'Shared hello @{user}!'; await f.$('vipSharedResponseSuccess').emit('input');
+    await f.ui.refresh();
+    assert.equal(f.$('vipReconnectGraceMinutes').value, '9'); assert.equal(f.$('vipSharedResponseSuccess').value, 'Shared hello @{user}!');
+    f.state.settings.reconnectGraceMinutes = 9; f.setResponse({ success: true, settings: f.state.settings });
+    await f.$('vipSettingsForm').emit('submit');
+    assert.deepEqual(f.calls[0], { url: '/vips/settings', method: 'PATCH', body: { reconnectGraceMinutes: 9 } });
+    assert.equal(f.$('vipSharedResponseSuccess').value, 'Shared hello @{user}!'); assert.match(f.$('vipResponsesUnsaved').textContent, /Unsaved/);
+    f.state.settings.responses.success = 'Shared hello @{user}!';
+    await f.$('vipResponseSettingsForm').emit('submit');
+    assert.equal(f.calls[1].url, '/vips/settings'); assert.deepEqual(Object.keys(f.calls[1].body), ['responses']);
+    assert.equal(f.calls[1].body.responses.success, 'Shared hello @{user}!'); assert.equal(f.calls[1].body.responses.alreadySession, DEFAULT_VIP_RESPONSES.alreadySession);
+    assert.equal(f.$('vipResponsesUnsaved').textContent, ''); assert.equal(f.$('vipRewardDialog').open, false);
+  });
+
+  await t.test('existing reward responses can be edited from settings and custom text survives inheritance switches', async (t) => {
+    const responses = { ...DEFAULT_VIP_RESPONSES, enabled: false, success: '', review: 'Custom review @{user}.' };
+    const f = await fixture(t, { authorization: { ready: false, canManageRewards: false, canManageVips: false }, settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } }, rewards: [{ rewardId: 'custom', title: 'Custom VIP', cost: 123, configured: true, vipType: 'permanent', responses }] });
+    await f.$('vipSettingsTab').emit('click'); f.$('vipResponseTarget').value = 'custom'; await f.$('vipResponseTarget').emit('change');
+    assert.equal(f.$('vipSharedResponseMode').value, 'override'); assert.equal(f.$('vipSharedResponseSuccess').value, '');
+    assert.equal(f.$('vipSaveResponsesBtn').disabled, false);
+    assert.equal(f.$('vipSharedResponsesEnabled').checked, false);
+    f.$('vipSharedResponseMode').value = 'inherit'; await f.$('vipSharedResponseMode').emit('change');
+    assert.equal(f.$('vipSharedResponseSuccess').disabled, true); assert.equal(f.$('vipSharedResponseSuccess').value, DEFAULT_VIP_RESPONSES.success);
+    f.$('vipSharedResponseMode').value = 'override'; await f.$('vipSharedResponseMode').emit('change');
+    assert.equal(f.$('vipSharedResponseSuccess').disabled, false); assert.equal(f.$('vipSharedResponseSuccess').value, '');
+    assert.equal(f.$('vipSharedResponseReview').value, responses.review);
+    f.$('vipSharedResponseReview').value = 'Updated review @{user}.'; await f.$('vipSharedResponseReview').emit('input');
+    f.state.rewards[0].responses.review = 'Updated review @{user}.';
+    f.setResponse({ success: true, reward: { message: 'Responses saved.' } });
+    await f.$('vipResponseSettingsForm').emit('submit');
+    assert.equal(f.calls[0].url, '/vips/rewards/custom'); assert.deepEqual(Object.keys(f.calls[0].body), ['responseMode', 'responses']);
+    assert.equal(f.calls[0].body.responseMode, 'override'); assert.equal(f.calls[0].body.responses.success, '');
+    assert.equal(f.calls[0].body.responses.enabled, false); assert.equal(f.$('vipRewardDialog').open, false);
+    f.$('vipSharedResponseMode').value = 'inherit'; await f.$('vipSharedResponseMode').emit('change');
+    f.state.rewards[0].responseMode = 'inherit';
+    await f.$('vipResponseSettingsForm').emit('submit');
+    assert.deepEqual(f.calls[1].body, { responseMode: 'inherit' });
+    f.$('vipSharedResponseMode').value = 'override'; await f.$('vipSharedResponseMode').emit('change');
+    assert.equal(f.$('vipSharedResponseReview').value, 'Updated review @{user}.'); assert.equal(f.$('vipSharedResponseSuccess').value, '');
+  });
+
+  await t.test('shared master mute silences override previews and session samples match server wording', async (t) => {
+    const responses = { ...DEFAULT_VIP_RESPONSES, success: '{vip_type}: {duration}; {remaining}; {expires_at}' };
+    const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...responses, enabled: false } }, rewards: [{ rewardId: 'session-reward', title: 'First!', cost: 1, configured: true, vipType: 'stream_session', responseMode: 'override', responses }] });
+    f.$('vipResponseTarget').value = 'session-reward'; await f.$('vipResponseTarget').emit('change');
+    assert.equal(f.$('vipSharedResponsesEnabled').checked, true); assert.equal(f.$('vipResponseMasterNotice').hidden, false);
+    assert.match(f.$('vipSharedResponsePreview').textContent, /All VIP redemption responses are turned off/);
+    assert.match(f.$('vipRewardList').innerHTML, /Custom · Off/);
+    f.$('vipResponseTarget').value = 'shared'; await f.$('vipResponseTarget').emit('change');
+    assert.equal(f.$('vipSharedResponsesEnabledLabel').textContent, 'Enable VIP redemption responses');
+    f.$('vipSharedResponsesEnabled').checked = true; await f.$('vipSharedResponsesEnabled').emit('change');
+    f.$('vipSharedResponseVipType').value = 'stream_session'; await f.$('vipSharedResponseVipType').emit('change');
+    assert.equal(f.$('vipSharedResponsePreview').textContent, renderVipResponse(responses, 'success', { vip_type: 'stream_session' }));
+    f.$('vipSharedResponseAlreadySession').value = '{vip_type}: {duration}; {remaining}; {expires_at}';
+    f.$('vipSharedResponseVipType').value = 'permanent'; f.$('vipSharedResponsePreviewType').value = 'alreadySession'; await f.$('vipSharedResponsePreviewType').emit('change');
+    assert.equal(f.$('vipSharedResponsePreview').textContent, renderVipResponse({ ...responses, alreadySession: '{vip_type}: {duration}; {remaining}; {expires_at}' }, 'alreadySession', { vip_type: 'permanent' }));
+    assert.equal(f.calls.length, 0);
+  });
+
+  await t.test('a refunded ambiguous assignment with a held session place remains in recovery until verified', async (t) => {
+    const reason = 'Points were refunded, but VIP assignment is unconfirmed. This session place stays reserved until Twitch confirms the badge is absent.';
+    const f = await fixture(t, { redemptions: [
+      { redemptionId: 'held-refund', source: 'redemption', username: 'heldviewer', rewardTitle: 'First!', vipType: 'stream_session', status: 'refunded', twitchStatus: 'CANCELED', sessionQuotaHeld: true, recoveryReason: reason, canVerify: true, canConfirm: false, canRetry: false, canReject: false },
+      { redemptionId: 'ordinary-refund', source: 'redemption', username: 'finishedviewer', rewardTitle: 'VIP', vipType: 'temporary', status: 'refunded', twitchStatus: 'CANCELED', sessionQuotaHeld: false, canVerify: false, canConfirm: false, canRetry: false, canReject: false }
+    ] });
+    assert.equal(f.$('vipAttentionCount').textContent, 1);
+    f.$('vipRedemptionFilter').value = 'attention'; await f.$('vipRedemptionFilter').emit('change');
+    const table = f.$('vipRedemptionsBody').innerHTML;
+    assert.match(table, /heldviewer/); assert(!table.includes('finishedviewer'));
+    assert.match(table, /vip-badge-warn">Refunded/); assert.match(table, /Session quota held/);
+    assert(table.includes(reason)); assert.match(table, /Not verified yet/);
+    assert(f.action('verify-redemption', 'held-refund')); assert(!f.action('reject-redemption', 'held-refund'));
+    assert(!f.action('confirm-redemption', 'held-refund')); assert(!f.action('retry-redemption', 'held-refund'));
   });
 });

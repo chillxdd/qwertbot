@@ -3,8 +3,9 @@
 // Response settings belong to a reward. The lifecycle snapshots them on each
 // new receipt and decides when a notice is eligible; this module never sends.
 const MAX_VIP_RESPONSE_LENGTH = 500;
+const VIP_RESPONSE_MODES = Object.freeze(['inherit', 'override']);
 const RESPONSE_KEYS = Object.freeze([
-  'success', 'alreadyTemporary', 'alreadyPermanent', 'failed', 'review', 'refundPending'
+  'success', 'alreadyTemporary', 'alreadySession', 'alreadyPermanent', 'failed', 'review', 'refundPending'
 ]);
 const VIP_RESPONSE_TOKENS = Object.freeze([
   'user', 'display_name', 'reward', 'vip_type', 'duration', 'remaining', 'expires_at', 'points', 'reason'
@@ -13,6 +14,7 @@ const DEFAULT_VIP_RESPONSES = Object.freeze({
   enabled: true,
   success: '@{user}, you now have {vip_type} ({duration})!',
   alreadyTemporary: '@{user}, you had active Temporary VIP when this request was checked ({remaining} remaining then). Please wait for it to expire before redeeming VIP again. Your points were refunded.',
+  alreadySession: '@{user}, you had Stream Session VIP when this request was checked. Please wait for that stream session to end before redeeming VIP again. Your points were refunded.',
   alreadyPermanent: '@{user}, you already had Permanent VIP when this request was checked. Your points were refunded.',
   failed: '@{user}, your VIP request could not be completed. Your points were refunded.',
   review: '@{user}, your VIP request needs moderator review. Its result has not been confirmed yet.',
@@ -79,6 +81,11 @@ function normalizeVipResponses(input = {}, current = DEFAULT_VIP_RESPONSES) {
   return { ...DEFAULT_VIP_RESPONSES, ...validateVipResponsePatch(current), ...validateVipResponsePatch(input) };
 }
 
+function validateVipResponseMode(value) {
+  if (!VIP_RESPONSE_MODES.includes(value)) throw invalid('VIP response mode must be inherit or override.');
+  return value;
+}
+
 // Exact terminal settlement evidence is required before the default text may
 // claim success or returned points. Canceled/external/historical rows are not
 // newly completed QwertBot requests and do not produce those notices.
@@ -86,7 +93,7 @@ function selectVipResponseOutcome(op) {
   if (!op || (op.source && op.source !== 'redemption')) return null;
   if (op.status === 'fulfilled' && op.twitchStatus === 'FULFILLED') return 'success';
   if (op.status === 'refunded' && op.twitchStatus === 'CANCELED') {
-    return ['alreadyTemporary', 'alreadyPermanent'].includes(op.failureReason) ? op.failureReason : 'failed';
+    return ['alreadyTemporary', 'alreadySession', 'alreadyPermanent'].includes(op.failureReason) ? op.failureReason : 'failed';
   }
   if (op.status === 'review') return 'review';
   if (op.status === 'refund_pending' && !['CANCELED', 'FULFILLED'].includes(op.twitchStatus)) return 'refundPending';
@@ -118,28 +125,35 @@ function reasonText(outcome, failureReason) {
   // string into public chat. Only documented semantic outcomes have wording.
   if (outcome === 'success') return 'VIP assignment was confirmed.';
   if (outcome === 'alreadyTemporary') return 'You had active Temporary VIP when this request was checked.';
+  if (outcome === 'alreadySession') return 'You had Stream Session VIP when this request was checked.';
   if (outcome === 'alreadyPermanent') return 'You already had Permanent VIP when this request was checked.';
   if (outcome === 'review') return 'The VIP result could not be confirmed and needs moderator review.';
   if (outcome === 'refundPending') return 'The Channel Point refund has not been confirmed yet.';
   if (failureReason === 'rejected') return 'A moderator rejected this VIP request.';
+  if (failureReason === 'sessionOffline') return 'This request was outside a verified live stream session.';
+  if (failureReason === 'sessionEnded') return 'The stream session tied to this request has ended.';
+  if (failureReason === 'sessionLimit') return 'This reward has already reached its limit for this stream session.';
   return 'VIP assignment could not be completed.';
 }
 function templateVariables(outcome, input) {
   const rawUser = typeof input.user === 'string' ? cleanText(input.user).replace(/^@/u, '').toLowerCase() : '';
   const user = /^[a-z0-9_]{1,25}$/u.test(rawUser) ? rawUser : 'viewer';
   const permanent = input.vip_type === 'permanent';
+  const streamSession = input.vip_type === 'stream_session';
+  const describesSession = outcome === 'alreadySession' || (streamSession && !['alreadyTemporary', 'alreadyPermanent'].includes(outcome));
   const points = typeof input.points === 'number' && Number.isSafeInteger(input.points) && input.points >= 0
     ? input.points.toLocaleString('en-US') : 'unknown';
   return {
     user,
     display_name: typeof input.display_name === 'string' && cleanText(input.display_name) ? cleanText(input.display_name) : user,
     reward: typeof input.reward === 'string' && cleanText(input.reward) ? cleanText(input.reward) : 'VIP reward',
-    vip_type: permanent ? 'Permanent VIP' : 'Temporary VIP',
-    duration: permanent ? 'no automatic expiry' : readableSeconds(input.duration, 'duration unavailable'),
-    remaining: readableSeconds(input.remaining, 'time unavailable'),
+    vip_type: permanent ? 'Permanent VIP' : streamSession ? 'Stream Session VIP' : 'Temporary VIP',
+    duration: permanent ? 'no automatic expiry' : streamSession ? 'until this stream session ends' : readableSeconds(input.duration, 'duration unavailable'),
+    remaining: describesSession ? 'until this stream session ends' : readableSeconds(input.remaining, 'time unavailable'),
     // A Permanent VIP reward can be rejected by an existing Temporary VIP.
     // In that case expires_at describes the blocking badge, not the reward.
-    expires_at: expiryText(input.expires_at, outcome === 'alreadyPermanent' || (permanent && outcome !== 'alreadyTemporary')),
+    expires_at: describesSession ? 'stream end (after disconnect grace)'
+      : expiryText(input.expires_at, outcome === 'alreadyPermanent' || (permanent && outcome !== 'alreadyTemporary')),
     points,
     reason: reasonText(outcome, input.reason)
   };
@@ -163,7 +177,7 @@ function renderVipResponse(config, outcome, variables = {}) {
 }
 
 module.exports = {
-  DEFAULT_VIP_RESPONSES, RESPONSE_KEYS, VIP_RESPONSE_TOKENS, MAX_VIP_RESPONSE_LENGTH,
-  normalizeVipResponses, validateVipResponsePatch, selectVipResponseOutcome, renderVipResponse,
+  DEFAULT_VIP_RESPONSES, RESPONSE_KEYS, VIP_RESPONSE_TOKENS, VIP_RESPONSE_MODES, MAX_VIP_RESPONSE_LENGTH,
+  normalizeVipResponses, validateVipResponsePatch, validateVipResponseMode, selectVipResponseOutcome, renderVipResponse,
   isVipResponseCommand
 };

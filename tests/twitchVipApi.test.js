@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { createTwitchVipApi, REQUIRED_SCOPES } = require('../services/twitchVipApi');
 
 const NOW = Date.parse('2026-12-09T12:00:00Z');
+const LIVE_STREAM = { id: '456789', user_id: '123', type: 'live', started_at: '2026-12-09T10:00:00Z', title: 'Live' };
 const response = (status, data, headers = {}) => new Response(status === 204 ? null : JSON.stringify(data), {
   status, headers: { 'Content-Type': 'application/json', ...headers }
 });
@@ -44,6 +45,86 @@ test('mismatched broadcaster authorization blocks all API requests', async () =>
   assert.equal((await api.getAuthorizationStatus()).ready, false);
   await assert.rejects(api.addVip('456'), (error) => error.reauthorizationRequired && error.deliveryState === 'NOT_SENT');
   assert.equal(state.requests.length, 0);
+});
+
+test('stream status uses the configured broadcaster user token and user_id without additional scopes', async () => {
+  const { api, state } = fixture();
+  state.auth.scopes = [];
+  assert.equal(await api.getStream(), null);
+  assert.equal(state.requests.length, 1);
+  const sent = state.requests[0];
+  assert.equal(sent.method, 'GET'); assert.equal(sent.url.pathname, '/helix/streams');
+  assert.equal(sent.url.searchParams.get('user_id'), '123');
+  assert.equal(sent.url.searchParams.has('broadcaster_id'), false);
+  assert.equal(sent.headers.Authorization, 'Bearer access-secret');
+  assert.equal(sent.headers['Client-Id'], 'app-client-id');
+  assert.equal(sent.body, undefined); assert.equal(state.guardCalls, 0);
+});
+
+test('stream status returns the exact live stream with validated identity and RFC3339 start time', async () => {
+  for (const started_at of ['2026-12-09T10:00:00Z', '2026-12-09T10:00:00.123Z', '2026-12-09T02:00:00-08:00']) {
+    const live = { ...LIVE_STREAM, started_at };
+    const { api } = fixture({ fetchImpl: async () => response(200, { data: [live] }) });
+    assert.deepEqual(await api.getStream(), live);
+  }
+});
+
+test('malformed or ambiguous stream data cannot be interpreted as offline or a different stream session', async () => {
+  for (const data of [undefined, null, {}, [null], [{ ...LIVE_STREAM, id: '' }], [{ ...LIVE_STREAM, id: 456789 }],
+    [{ ...LIVE_STREAM, id: 'other/stream' }], [{ ...LIVE_STREAM, user_id: '999' }], [{ ...LIVE_STREAM, user_id: 123 }],
+    [{ ...LIVE_STREAM, type: '' }], [{ ...LIVE_STREAM, started_at: null }], [{ ...LIVE_STREAM, started_at: '2026-12-09' }],
+    [{ ...LIVE_STREAM, started_at: '2026-12-09T10:00:00' }], [{ ...LIVE_STREAM, started_at: '2026-11-31T10:00:00Z' }],
+    [{ ...LIVE_STREAM, started_at: '2026-12-09T24:00:00Z' }], [LIVE_STREAM, LIVE_STREAM]]) {
+    const { api } = fixture({ fetchImpl: async () => response(200, { data }) });
+    await assert.rejects(api.getStream(), (error) => error.code === 'TWITCH_RESPONSE_UNCONFIRMED' && error.deliveryState === 'NOT_SENT');
+  }
+  for (const data of [[], [LIVE_STREAM]]) {
+    const { api } = fixture({ fetchImpl: async () => response(200, { data, pagination: { cursor: 'unexpected-next-page' } }) });
+    await assert.rejects(api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
+  }
+  const unexpectedSuccess = fixture({ fetchImpl: async () => response(201, { data: [] }) });
+  await assert.rejects(unexpectedSuccess.api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
+});
+
+test('unavailable stream status throws instead of closing a session as offline', async () => {
+  const network = fixture({ fetchImpl: async () => { throw new Error('network timeout'); } });
+  await assert.rejects(network.api.getStream(), (error) => error.retryable && error.deliveryState === 'NOT_SENT' && !error.outcomeUnknown);
+  for (const status of [401, 403, 429, 503]) {
+    const unavailable = fixture({ fetchImpl: async () => response(status, {}) });
+    unavailable.state.auth.refreshToken = '';
+    await assert.rejects(unavailable.api.getStream(), (error) => error.status === status && error.deliveryState === 'NOT_SENT');
+  }
+  const invalidJson = fixture({ fetchImpl: async () => new Response('not json', { status: 200 }) });
+  await assert.rejects(invalidJson.api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
+  const missing = fixture({ getBroadcasterId: async () => '' });
+  await assert.rejects(missing.api.getStream(), (error) => error.reauthorizationRequired && /Diagnostics/.test(error.message));
+  assert.equal(missing.state.requests.length, 0);
+});
+
+test('stream lookup cannot return an offline result after its configured broadcaster changes', async () => {
+  let reads = 0;
+  const beforeRequest = fixture({ getBroadcasterId: async () => ++reads === 1 ? '123' : '999' });
+  await assert.rejects(beforeRequest.api.getStream(), (error) => error.status >= 400);
+  assert.equal(beforeRequest.state.requests.length, 0);
+  let owner = '123';
+  const duringRequest = fixture({ getBroadcasterId: async () => owner, fetchImpl: async () => {
+    owner = '999'; return response(200, { data: [] });
+  } });
+  await assert.rejects(duringRequest.api.getStream(), { code: 'TWITCH_CHANNEL_MISMATCH' });
+});
+
+test('stream reads refresh expiring or rejected broadcaster tokens without treating failed auth as offline', async () => {
+  const tokens = [];
+  const expired = fixture({ fetchImpl: async (_url, options) => { tokens.push(options.headers.Authorization); return response(200, { data: [LIVE_STREAM] }); } });
+  expired.state.auth.expiresAt = new Date(NOW - 1);
+  expired.state.auth.scopes = [];
+  assert.deepEqual(await expired.api.getStream(), LIVE_STREAM);
+  assert.equal(expired.state.refreshes, 1);
+  assert.deepEqual(tokens, ['Bearer refreshed-secret']);
+  let attempts = 0;
+  const rejected = fixture({ fetchImpl: async () => response(++attempts === 1 ? 401 : 200, { data: [] }) });
+  assert.equal(await rejected.api.getStream(), null);
+  assert.equal(rejected.state.refreshes, 1); assert.equal(attempts, 2);
 });
 
 test('VIP mutations use exact Twitch identities and require runtime ownership immediately before dispatch', async () => {

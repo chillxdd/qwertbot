@@ -1,6 +1,6 @@
 'use strict';
 
-const { validateVipResponsePatch } = require('../services/vipResponses');
+const { validateVipResponsePatch, validateVipResponseMode } = require('../services/vipResponses');
 
 // These are WebUI controls only. No equivalent chat command is registered.
 function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVipManager }) {
@@ -13,7 +13,7 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
       if (!getDatabaseConnected() || !manager) return unavailable(res);
       try {
         const result = await action(manager, req);
-        if (resultKey === 'state') res.setHeader?.('Cache-Control', 'no-store');
+        if (resultKey === 'state' || resultKey === 'settings') res.setHeader?.('Cache-Control', 'no-store');
         return res.json({ success: true, [resultKey]: result ?? null });
       } catch (error) {
         const requestedStatus = Number(error.status || error.httpStatus);
@@ -49,8 +49,8 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
     return Object.fromEntries(fields.filter((field) => Object.hasOwn(input, field)).map((field) => [field, input[field]]));
   }
   function vipType(input) {
-    if (Object.hasOwn(input, 'vipType') && !['temporary', 'permanent'].includes(input.vipType)) {
-      throw invalid('VIP type must be temporary or permanent.');
+    if (Object.hasOwn(input, 'vipType') && !['temporary', 'permanent', 'stream_session'].includes(input.vipType)) {
+      throw invalid('VIP type must be temporary, permanent, or stream_session.');
     }
     return Object.hasOwn(input, 'vipType') ? { vipType: input.vipType } : {};
   }
@@ -58,13 +58,26 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
     const input = body(req);
     return { ...pick(input, ['title', 'prompt', 'cost', 'durationAmount', 'durationUnit',
       'enabled', 'paused', 'globalCooldownSeconds', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input),
+      ...(Object.hasOwn(input, 'responseMode') ? { responseMode: validateVipResponseMode(input.responseMode) } : {}),
       ...(Object.hasOwn(input, 'responses') ? { responses: validateVipResponsePatch(input.responses) } : {}) };
+  }
+  function settingsInput(req) {
+    const input = body(req);
+    const result = {};
+    if (Object.hasOwn(input, 'reconnectGraceMinutes')) {
+      if (!Number.isInteger(input.reconnectGraceMinutes) || input.reconnectGraceMinutes < 0 || input.reconnectGraceMinutes > 60) {
+        throw invalid('Stream reconnect grace must be a whole number of minutes from 0 to 60.');
+      }
+      result.reconnectGraceMinutes = input.reconnectGraceMinutes;
+    }
+    if (Object.hasOwn(input, 'responses')) result.responses = validateVipResponsePatch(input.responses);
+    return result;
   }
   const duration = (req) => pick(body(req), ['durationAmount', 'durationUnit']);
   function grantInput(req) {
     const input = body(req);
     return { username: input.username, ...vipType(input),
-      ...(input.vipType === 'permanent' ? {} : pick(input, ['durationAmount', 'durationUnit'])) };
+      ...(['permanent', 'stream_session'].includes(input.vipType) ? {} : pick(input, ['durationAmount', 'durationUnit'])) };
   }
   function confirmation(req) {
     const input = body(req);
@@ -77,6 +90,8 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
     return { confirmed: true, verificationId: input.verificationId };
   }
   app.get('/vips/state', requireModSession, handler((manager) => manager.getState(), 'state'));
+  app.get('/vips/settings', requireModSession, handler((manager) => manager.getSettings(), 'settings'));
+  app.patch('/vips/settings', requireModSession, handler((manager, req) => manager.updateSettings(settingsInput(req)), 'settings'));
   app.post('/vips/rewards', requireModSession, handler((manager, req) => manager.createReward(rewardInput(req)), 'reward'));
   app.patch('/vips/rewards/:rewardId', requireModSession,
     handler((manager, req) => manager.updateReward(parameter(req, 'rewardId'), rewardInput(req)), 'reward'));

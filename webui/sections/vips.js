@@ -1,15 +1,18 @@
 const DURATION_UNITS = { minutes: 60, hours: 3600, days: 86400, weeks: 604800 };
 const MAX_DURATION_SECONDS = 365 * 86400;
-const DEFAULT_REWARD_TITLES = { temporary: '7 Day VIP', permanent: 'Permanent VIP' };
+const VIP_TYPES = { temporary: 'Temporary VIP', stream_session: 'Stream Session VIP', permanent: 'Permanent VIP' };
+const DEFAULT_REWARD_TITLES = { temporary: '7 Day VIP', stream_session: 'Stream Session VIP', permanent: 'Permanent VIP' };
 const DEFAULT_REWARD_PROMPTS = {
   temporary: 'Temporary VIP access. Wait for your current VIP to expire before redeeming again. Attempts while VIP is active are refunded.',
-  permanent: 'Permanent VIP with no automatic expiry. Redeem only when you have no active VIP. Attempts while VIP is active are refunded.'
+  permanent: 'Permanent VIP with no automatic expiry. Redeem only when you have no active VIP. Attempts while VIP is active are refunded.',
+  stream_session: 'VIP until this stream session ends. Brief disconnects keep the same session. Redeem only without an active VIP. Ineligible requests are refunded.'
 };
 const OLD_TEMPORARY_REWARD_PROMPT = 'Temporary VIP access. Repeat redemptions extend your remaining VIP time.';
 const DEFAULT_RESPONSES = {
   enabled: true,
   success: '@{user}, you now have {vip_type} ({duration})!',
   alreadyTemporary: '@{user}, you had active Temporary VIP when this request was checked ({remaining} remaining then). Please wait for it to expire before redeeming VIP again. Your points were refunded.',
+  alreadySession: '@{user}, you had Stream Session VIP when this request was checked. Please wait for that stream session to end before redeeming VIP again. Your points were refunded.',
   alreadyPermanent: '@{user}, you already had Permanent VIP when this request was checked. Your points were refunded.',
   failed: '@{user}, your VIP request could not be completed. Your points were refunded.',
   review: '@{user}, your VIP request needs moderator review. Its result has not been confirmed yet.',
@@ -18,6 +21,7 @@ const DEFAULT_RESPONSES = {
 const RESPONSE_FIELDS = [
   ['success', 'vipResponseSuccess', 'VIP granted'],
   ['alreadyTemporary', 'vipResponseAlreadyTemporary', 'Already has Temporary VIP'],
+  ['alreadySession', 'vipResponseAlreadySession', 'Already has Stream Session VIP'],
   ['alreadyPermanent', 'vipResponseAlreadyPermanent', 'Already has Permanent VIP'],
   ['failed', 'vipResponseFailed', 'Other failure, refunded'],
   ['review', 'vipResponseReview', 'Needs review'],
@@ -63,6 +67,13 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   let confirmingRedemptionId = null;
   let confirmingVerificationId = null;
   let activeView = 'members';
+  let settingsDirty = false;
+  let settingsLoaded = false;
+  let responseSettingsDirty = false;
+  let responseSettingsLoaded = false;
+  let responseEditorTarget = 'shared';
+  let responseEditorMode = 'override';
+  let responseOverrideDraft = null;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'your local time';
 
   function message(id, text = '', error = false) {
@@ -84,73 +95,169 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     return normalized;
   }
 
-  function responsesPayload() {
-    const result = { enabled: $('vipResponsesEnabled').checked };
-    for (const [key, id, label] of RESPONSE_FIELDS) result[key] = normalizeResponseTemplate($(id).value, label);
+  function responseField(id, scope = 'reward') {
+    return $(scope === 'shared' ? id.replace(/^vipResponse/, 'vipSharedResponse') : id);
+  }
+
+  function rawResponses(scope = 'reward') {
+    const result = { enabled: responseField('vipResponsesEnabled', scope).checked };
+    for (const [key, id] of RESPONSE_FIELDS) result[key] = responseField(id, scope).value;
     return result;
   }
 
-  function renderResponsePreview() {
+  function responsesPayload(scope = 'reward') {
+    const result = rawResponses(scope);
+    for (const [key, , label] of RESPONSE_FIELDS) result[key] = normalizeResponseTemplate(result[key], label);
+    return result;
+  }
+
+  function defaultResponses() { return { ...DEFAULT_RESPONSES, ...(state?.responseDefaults || {}) }; }
+  function sharedResponses() { return { ...defaultResponses(), ...(state?.settings?.responses || {}) }; }
+  function responseMode(reward) { return reward?.responseMode === 'inherit' || !reward ? 'inherit' : 'override'; }
+  function selectedResponseReward() { return (state?.rewards || []).find((item) => item.rewardId === responseEditorTarget); }
+
+  function renderResponsePreview(scope = 'reward') {
+    const field = (id) => responseField(id, scope);
     for (const [, id, label] of RESPONSE_FIELDS) {
-      const count = Array.from(cleanResponseText($(id).value)).length;
-      $(`${id}Count`).textContent = `${count}/500`;
-      $(`${id}Count`).classList.toggle('bad', count > RESPONSE_MAX_LENGTH);
+      const count = Array.from(cleanResponseText(field(id).value)).length;
+      field(`${id}Count`).textContent = `${count}/500`;
+      field(`${id}Count`).classList.toggle('bad', count > RESPONSE_MAX_LENGTH);
       let error = '';
-      try { normalizeResponseTemplate($(id).value, label); } catch (err) { error = err.message; }
-      $(id).setCustomValidity?.(error);
+      try { normalizeResponseTemplate(field(id).value, label); } catch (err) { error = err.message; }
+      field(id).setCustomValidity?.(error);
     }
-    const [key, id, label] = RESPONSE_FIELDS.find(([key]) => key === $('vipResponsePreviewType').value) || RESPONSE_FIELDS[0];
+    const [key, id, label] = RESPONSE_FIELDS.find(([key]) => key === field('vipResponsePreviewType').value) || RESPONSE_FIELDS[0];
     let template;
-    try { template = normalizeResponseTemplate($(id).value, label); }
+    try { template = normalizeResponseTemplate(field(id).value, label); }
     catch (err) {
-      $('vipResponsePreview').textContent = err.message;
-      $('vipResponsePreview').classList.add('bad');
-      $('vipResponsePreviewDetail').textContent = 'Fix this template before saving. No message is sent by this preview.';
+      field('vipResponsePreview').textContent = err.message;
+      field('vipResponsePreview').classList.add('bad');
+      field('vipResponsePreviewDetail').textContent = 'Fix this template before saving. No message is sent by this preview.';
       return;
     }
-    $('vipResponsePreview').classList.remove('bad');
-    if (!$('vipResponsesEnabled').checked || !template) {
-      $('vipResponsePreview').textContent = !$('vipResponsesEnabled').checked
-        ? 'Chat responses are off for this reward.' : 'This outcome is silent because its response is blank.';
-      $('vipResponsePreviewDetail').textContent = 'No message would be sent. Existing response text is kept when the overall switch is off.';
+    field('vipResponsePreview').classList.remove('bad');
+    if (!(scope === 'shared' && responseEditorTarget === 'shared') && sharedResponses().enabled === false) {
+      field('vipResponsePreview').textContent = 'All VIP redemption responses are turned off in Shared defaults.';
+      field('vipResponsePreviewDetail').textContent = 'Custom responses stay saved but cannot bypass the shared master switch. No message would be sent.';
       return;
     }
-    const permanent = $('vipRewardType').value === 'permanent';
-    const amount = Number($('vipRewardDurationAmount').value || 7);
-    const unit = $('vipRewardDurationUnit').value || 'days';
+    if (!field('vipResponsesEnabled').checked || !template) {
+      field('vipResponsePreview').textContent = !field('vipResponsesEnabled').checked
+        ? 'Chat responses are off.' : 'This outcome is silent because its response is blank.';
+      field('vipResponsePreviewDetail').textContent = 'No message would be sent. Existing response text is kept when the overall switch is off.';
+      return;
+    }
+    const reward = scope === 'shared' ? selectedResponseReward() : null;
+    const type = scope === 'reward' ? $('vipRewardType').value : reward ? vipType(reward) : $('vipSharedResponseVipType').value;
+    const permanent = type === 'permanent';
+    const session = type === 'stream_session';
+    const amount = scope === 'reward' ? Number($('vipRewardDurationAmount').value || 7) : Number(reward?.durationAmount || 7);
+    const unit = scope === 'reward' ? $('vipRewardDurationUnit').value || 'days' : reward?.durationUnit || 'days';
+    const reason = key === 'alreadyTemporary' ? 'You had active Temporary VIP when this request was checked.' : key === 'alreadyPermanent'
+      ? 'You already had Permanent VIP when this request was checked.' : key === 'alreadySession' ? 'You had Stream Session VIP when this request was checked.'
+        : key === 'review' ? 'The VIP result could not be confirmed and needs moderator review.'
+          : key === 'refundPending' ? 'The Channel Point refund has not been confirmed yet.' : key === 'success' ? 'VIP assignment was confirmed.' : 'VIP assignment could not be completed.';
     const sample = {
-      user: 'exampleviewer', display_name: 'ExampleViewer', reward: cleanResponseText($('vipRewardTitle').value) || 'VIP reward',
-      vip_type: permanent ? 'Permanent VIP' : 'Temporary VIP',
-      duration: permanent ? 'no automatic expiry' : sampleDuration(amount * DURATION_UNITS[unit]),
-      remaining: key === 'alreadyPermanent' || (permanent && key !== 'alreadyTemporary') ? 'time unavailable' : '2 days 3 hours',
-      expires_at: key === 'alreadyPermanent' || (permanent && key !== 'alreadyTemporary') ? 'no automatic expiry' : '2030-01-08 20:00:00 UTC',
-      points: (Number($('vipRewardCost').value) || 10000).toLocaleString('en-US'),
-      reason: key === 'alreadyTemporary' ? 'You had active Temporary VIP when this request was checked.' : key === 'alreadyPermanent'
-        ? 'You already had Permanent VIP when this request was checked.' : key === 'review' ? 'The VIP result could not be confirmed and needs moderator review.'
-          : key === 'refundPending' ? 'The Channel Point refund has not been confirmed yet.' : key === 'success' ? 'VIP assignment was confirmed.' : 'VIP assignment could not be completed.'
+      user: 'exampleviewer', display_name: 'ExampleViewer',
+      reward: cleanResponseText(scope === 'reward' ? $('vipRewardTitle').value : reward?.title || DEFAULT_REWARD_TITLES[type]) || 'VIP reward',
+      vip_type: VIP_TYPES[type] || VIP_TYPES.temporary,
+      duration: permanent ? 'no automatic expiry' : session ? 'until this stream session ends' : sampleDuration(amount * DURATION_UNITS[unit]),
+      remaining: key === 'alreadySession' ? 'until this stream session ends' : key === 'alreadyPermanent' ? 'time unavailable'
+        : key === 'alreadyTemporary' ? '2 days 3 hours' : session ? 'until this stream session ends' : permanent ? 'time unavailable' : '2 days 3 hours',
+      expires_at: key === 'alreadySession' ? 'stream end (after disconnect grace)' : key === 'alreadyPermanent' ? 'no automatic expiry'
+        : key === 'alreadyTemporary' ? '2030-01-08 20:00:00 UTC' : permanent ? 'no automatic expiry' : session ? 'stream end (after disconnect grace)' : '2030-01-08 20:00:00 UTC',
+      points: (Number(scope === 'reward' ? $('vipRewardCost').value : reward?.cost) || 10000).toLocaleString('en-US'), reason
     };
     const rendered = cleanResponseText(template.replace(/\{([^{}]*)\}/gu, (_, token) => sample[token]));
     if (!rendered || responseStartsCommand(rendered)) {
-      $('vipResponsePreview').textContent = 'This sample would be silent because its rendered text is empty or starts with a command.';
-      $('vipResponsePreviewDetail').textContent = 'Add ordinary message text before this token. No message is sent by this preview.';
+      field('vipResponsePreview').textContent = 'This sample would be silent because its rendered text is empty or starts with a command.';
+      field('vipResponsePreviewDetail').textContent = 'Add ordinary message text before this token. No message is sent by this preview.';
       return;
     }
     const characters = Array.from(rendered);
     const preview = characters.length <= RESPONSE_MAX_LENGTH ? rendered : `${characters.slice(0, RESPONSE_MAX_LENGTH - 1).join('').trimEnd()}\u2026`;
-    $('vipResponsePreview').textContent = preview;
-    $('vipResponsePreviewDetail').textContent = `Sample only for @exampleviewer. No message is sent. ${Array.from(preview).length}/500 characters${characters.length > RESPONSE_MAX_LENGTH ? ' · Shortened to the chat limit.' : '.'} VIP type and duration describe the requested reward. Remaining time and expiry for an existing Temporary VIP use the eligibility check.`;
+    field('vipResponsePreview').textContent = preview;
+    field('vipResponsePreviewDetail').textContent = `Sample only for @exampleviewer. No message is sent. ${Array.from(preview).length}/500 characters${characters.length > RESPONSE_MAX_LENGTH ? ' · Shortened to the chat limit.' : '.'} VIP type and duration describe the requested reward. Remaining time and expiry in existing-VIP rejections describe the blocking VIP.`;
+  }
+
+  function fillResponses(config, scope = 'reward') {
+    const defaults = defaultResponses();
+    responseField('vipResponsesEnabled', scope).checked = config?.enabled !== false;
+    for (const [key, id] of RESPONSE_FIELDS) {
+      responseField(id, scope).value = typeof config?.[key] === 'string' ? config[key] : defaults[key];
+      responseField(id, scope).placeholder = defaults[key];
+    }
+    renderResponsePreview(scope);
+  }
+
+  function updateRewardResponseMode() {
+    const inherited = $('vipRewardResponseMode').value === 'inherit';
+    $('vipRewardCustomResponses').hidden = inherited;
+    const config = sharedResponses();
+    $('vipRewardResponseSummary').textContent = inherited
+      ? `Uses shared responses (${config.enabled ? 'on' : 'off'}). Configure them in Responses & Settings. Saved custom text stays available if you switch back.`
+      : `Only this reward uses these custom responses. You can also edit them from Responses & Settings.${config.enabled === false ? ' All VIP responses are currently muted by the shared master switch.' : ''}`;
+    for (const [, id] of RESPONSE_FIELDS) $(id).disabled = inherited || busy;
+    $('vipResponsesEnabled').disabled = inherited || busy;
   }
 
   function loadResponses(reward) {
-    const defaults = { ...DEFAULT_RESPONSES, ...(state?.responseDefaults || {}) };
     const saved = reward?.responses;
-    $('vipResponsesEnabled').checked = saved ? saved.enabled !== false : !reward;
-    for (const [key, id] of RESPONSE_FIELDS) {
-      $(id).value = typeof saved?.[key] === 'string' ? saved[key] : defaults[key];
-      $(id).placeholder = defaults[key];
-    }
+    $('vipRewardResponseMode').value = responseMode(reward);
+    const custom = saved || (reward ? { ...defaultResponses(), enabled: false } : sharedResponses());
     $('vipResponsePreviewType').value = 'success';
-    renderResponsePreview();
+    fillResponses(custom);
+    updateRewardResponseMode();
+  }
+
+  function loadResponseSettings() {
+    const reward = selectedResponseReward();
+    const shared = responseEditorTarget === 'shared';
+    responseEditorMode = shared ? 'override' : responseMode(reward);
+    responseOverrideDraft = reward?.responses || { ...sharedResponses(), ...(reward && responseMode(reward) === 'override' ? { enabled: false } : {}) };
+    $('vipSharedResponseMode').value = responseEditorMode;
+    $('vipSharedResponseModeField').hidden = shared;
+    $('vipSharedResponseVipTypeField').hidden = !shared;
+    fillResponses(shared || responseEditorMode === 'inherit' ? sharedResponses() : responseOverrideDraft, 'shared');
+    responseSettingsDirty = false;
+    responseSettingsLoaded = true;
+    updateResponseSettingsMode();
+  }
+
+  function updateResponseSettingsMode() {
+    const shared = responseEditorTarget === 'shared';
+    const inherited = !shared && $('vipSharedResponseMode').value === 'inherit';
+    const unconfigured = !shared && selectedResponseReward()?.configured === false;
+    $('vipResponseSettingsHelp').textContent = shared
+      ? 'Shared templates apply to new requests for rewards set to Use shared responses. This master switch turns all VIP redemption messages on or off, including custom responses. Blank templates silence their outcome.'
+      : inherited ? 'This reward uses the saved shared responses shown below. Choose Custom responses to edit only this reward. Its saved custom text is kept.'
+        : 'Custom responses apply only to this reward. Saving here does not change its title, cost, VIP type, or other reward settings.';
+    if (unconfigured) $('vipResponseSettingsHelp').textContent = 'Configure this reward’s VIP settings in Channel Point Rewards first. Its response settings will then be available here.';
+    $('vipSharedResponsesEnabledLabel').textContent = shared ? 'Enable VIP redemption responses' : 'Send responses for this reward';
+    $('vipResponseMasterNotice').hidden = shared || sharedResponses().enabled !== false;
+    for (const [, id] of RESPONSE_FIELDS) responseField(id, 'shared').disabled = inherited || unconfigured || busy;
+    $('vipSharedResponsesEnabled').disabled = inherited || unconfigured || busy;
+    $('vipSaveResponsesBtn').textContent = shared ? 'Save Shared Responses' : 'Save Reward Responses';
+  }
+
+  function renderSettings() {
+    if (!settingsLoaded || !settingsDirty) {
+      $('vipReconnectGraceMinutes').value = state?.settings?.reconnectGraceMinutes ?? 5;
+      settingsLoaded = true;
+    }
+    const rewards = state?.rewards || [];
+    $('vipResponseTarget').innerHTML = '<option value="shared">Shared defaults</option>'
+      + rewards.map((item) => `<option value="${esc(item.rewardId)}">${esc(item.title || 'Untitled reward')} — ${responseMode(item) === 'inherit' ? 'shared' : 'custom'}</option>`).join('');
+    if (responseEditorTarget !== 'shared' && !selectedResponseReward()) {
+      if (!responseSettingsDirty) responseEditorTarget = 'shared';
+      else $('vipResponseTarget').innerHTML += `<option value="${esc(responseEditorTarget)}">Unavailable reward · unsaved edits</option>`;
+    }
+    $('vipResponseTarget').value = responseEditorTarget;
+    if (!responseSettingsLoaded || !responseSettingsDirty) loadResponseSettings();
+    else renderResponsePreview('shared');
+    if ($('vipRewardDialog').open) renderResponsePreview();
+    $('vipSettingsUnsaved').textContent = settingsDirty ? 'Unsaved settings' : '';
+    $('vipResponsesUnsaved').textContent = responseSettingsDirty ? 'Unsaved responses' : '';
   }
 
   function descriptionNotice() {
@@ -167,6 +274,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function duration(item) {
     if (item.vipType === 'permanent') return 'No expiry';
+    if (item.vipType === 'stream_session') return 'Until this stream session ends';
     const amount = Number(item.durationAmount);
     const unit = item.durationUnit;
     if (!DURATION_UNITS[unit] || !Number.isFinite(amount)) return 'Not configured';
@@ -174,7 +282,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   }
 
   function vipType(item) {
-    return item?.vipType === 'permanent' ? 'permanent' : 'temporary';
+    return Object.hasOwn(VIP_TYPES, item?.vipType) ? item.vipType : 'temporary';
   }
 
   function permanentMember(item) {
@@ -182,7 +290,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   }
 
   function entitlement(item) {
-    return vipType(item) === 'permanent' ? 'Permanent VIP · No expiry' : `Temporary VIP · ${duration(item)}`;
+    return `${VIP_TYPES[vipType(item)]} · ${duration(item)}`;
   }
 
   function recoveryMarkup(item) {
@@ -190,7 +298,9 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     const vipLabels = { present: 'Yes', absent: 'No', unknown: 'Unknown' };
     const redemptionLabels = { UNFULFILLED: 'Awaiting fulfillment', FULFILLED: 'Fulfilled', CANCELED: 'Canceled / Refunded', UNKNOWN: 'Unknown', NOT_APPLICABLE: 'Manual request — no points' };
     const stale = recovery.checkedAt && recovery.stale === true;
-    return `<div class="vip-recovery-evidence"><div><span>${stale ? 'Last verified VIP status' : 'Currently VIP on Twitch'}</span><strong>${esc(vipLabels[recovery.vipStatus] || 'Unknown')}</strong>${recovery.vipError ? `<div class="detail bad">${esc(recovery.vipError)}</div>` : ''}</div><div><span>${stale ? 'Last verified Twitch request' : 'Current Twitch request'}</span><strong>${esc(redemptionLabels[recovery.redemptionStatus] || 'Unknown')}</strong>${recovery.redemptionError ? `<div class="detail bad">${esc(recovery.redemptionError)}</div>` : ''}</div><div class="vip-recovery-checked">${recovery.checkedAt ? `Checked ${esc(date(recovery.checkedAt))}${stale ? ' · Verification expired. Check again before resolving.' : ''}` : 'Not verified yet. Use Verify Status to check Twitch.'}</div></div>${item.recoveryReason ? `<div class="detail vip-recovery-next">${esc(item.recoveryReason)}</div>` : ''}`;
+    const sessionLabels = { live: 'Live', grace: 'Reconnect grace', ended: 'Ended', offline: 'Offline', unknown: 'Unknown' };
+    const sessionEvidence = vipType(item) === 'stream_session' ? `<div class="vip-recovery-session"><span>Stream session eligibility</span><strong>${recovery.sessionEligible === true ? 'Confirmed for this request' : recovery.sessionStatus ? 'Not confirmed for this request' : 'Not verified yet'}</strong>${recovery.sessionStatus ? `<div class="detail">Current stream session: ${esc(sessionLabels[recovery.sessionStatus] || 'Unknown')}</div>` : ''}${recovery.sessionError ? `<div class="detail bad">${esc(recovery.sessionError)}</div>` : ''}</div>` : '';
+    return `<div class="vip-recovery-evidence"><div><span>${stale ? 'Last verified VIP status' : 'Currently VIP on Twitch'}</span><strong>${esc(vipLabels[recovery.vipStatus] || 'Unknown')}</strong>${recovery.vipError ? `<div class="detail bad">${esc(recovery.vipError)}</div>` : ''}</div><div><span>${stale ? 'Last verified Twitch request' : 'Current Twitch request'}</span><strong>${esc(redemptionLabels[recovery.redemptionStatus] || 'Unknown')}</strong>${recovery.redemptionError ? `<div class="detail bad">${esc(recovery.redemptionError)}</div>` : ''}</div>${sessionEvidence}<div class="vip-recovery-checked">${recovery.checkedAt ? `Checked ${esc(date(recovery.checkedAt))}${stale ? ' · Verification expired. Check again before resolving.' : ''}` : 'Not verified yet. Use Verify Status to check Twitch.'}</div></div>${item.recoveryReason ? `<div class="detail vip-recovery-next">${esc(item.recoveryReason)}</div>` : ''}`;
   }
 
   function chatNoticeMarkup(item) {
@@ -256,6 +366,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   function applyControls() {
     const auth = state?.authorization || {};
     $('vipCreateRewardBtn').disabled = busy || !auth.canManageRewards;
+    $('vipFirstPresetBtn').disabled = busy || !auth.canManageRewards;
     $('vipGrantBtn').disabled = busy || !auth.canManageVips;
     $('vipSaveRewardBtn').disabled = busy || !auth.canManageRewards;
     $('vipSaveDurationBtn').disabled = busy || !auth.canManageVips;
@@ -266,6 +377,15 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipCloseDurationBtn').disabled = busy;
     $('vipCancelConfirmBtn').disabled = busy;
     $('vipCloseConfirmBtn').disabled = busy;
+    $('vipSaveSettingsBtn').disabled = busy || !state;
+    $('vipResetSettingsBtn').disabled = busy || !settingsDirty;
+    $('vipReconnectGraceMinutes').disabled = busy;
+    $('vipSaveResponsesBtn').disabled = busy || !state || (responseEditorTarget !== 'shared' && (!selectedResponseReward() || selectedResponseReward().configured === false));
+    $('vipResetResponsesBtn').disabled = busy || !responseSettingsDirty;
+    $('vipResponseTarget').disabled = busy;
+    $('vipSharedResponseMode').disabled = busy;
+    updateRewardResponseMode();
+    updateResponseSettingsMode();
     const confirming = (state?.redemptions || []).find((item) => item.redemptionId === confirmingRedemptionId);
     const canConfirm = confirming?.canConfirm && confirming?.recovery?.verificationId === confirmingVerificationId;
     $('vipConfirmBtn').disabled = busy || !$('vipConfirmOwnership').checked || !canConfirm
@@ -296,29 +416,53 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipStateErrors').textContent = errors.map((item) => typeof item === 'string' ? item : item?.message || item?.error || 'A VIP status check failed.').join(' ');
   }
 
+  function renderSession() {
+    const session = state?.session || {};
+    const status = session.status || 'offline';
+    const labels = { live: 'LIVE SESSION', grace: 'RECONNECT GRACE', ended: 'SESSION ENDED', offline: 'OFFLINE' };
+    $('vipSessionStatus').textContent = labels[status] || 'STATUS UNKNOWN';
+    $('vipSessionStatus').className = `value ${status === 'live' ? 'good' : status === 'grace' ? 'warn' : ''}`;
+    $('vipSessionDetail').textContent = status === 'live'
+      ? `Session started ${date(session.startedAt)}. Stream Session VIPs last until this session ends.`
+      : status === 'grace' ? `Offline since ${date(session.offlineAt)}. A reconnect before ${date(session.graceEndsAt)} keeps the same session and VIP quota.`
+        : status === 'ended' ? `Last session ended ${date(session.endedAt || session.graceEndsAt)}. Session VIP removals are processed automatically.`
+          : status === 'offline' ? 'Stream Session rewards become available when the next live session is confirmed.' : 'The current stream session could not be verified. Check the connection and refresh.';
+    const grace = Number(state?.settings?.reconnectGraceMinutes ?? 5);
+    $('vipSessionGraceDetail').textContent = `Disconnect grace: ${grace} ${grace === 1 ? 'minute' : 'minutes'}. Configure it in Responses & Settings.`;
+  }
+
+  function sessionExpiry(item) {
+    if (item.sessionStatus === 'grace') return `Reconnect grace ends ${date(item.sessionGraceEndsAt)}`;
+    if (item.sessionStatus === 'ended') return 'Session ended · Removal due';
+    if (item.sessionStatus === 'live') return 'When this stream session ends';
+    return 'Stream session end · Status pending';
+  }
+
   function renderMembers() {
     const people = Array.isArray(state?.vips) ? state.vips : [];
     const query = $('vipSearch').value.trim().toLowerCase();
     const filter = $('vipMemberFilter').value;
     const filtered = people.filter((item) => {
-      if (filter === 'temporary' && permanentMember(item)) return false;
-      if (filter === 'permanent' && !permanentMember(item)) return false;
+      const type = permanentMember(item) ? 'permanent' : vipType(item);
+      if (filter !== 'all' && filter !== type) return false;
       return !query || `${item.username || ''} ${item.displayName || ''}`.toLowerCase().includes(query);
     });
     const rows = filtered.map((item) => {
       const permanent = permanentMember(item);
+      const session = vipType(item) === 'stream_session';
       const status = permanent ? badge('Permanent VIP', 'neutral')
-        : badge(item.status === 'active' ? 'Temporary VIP' : String(item.status || 'Managed').replace(/_/g, ' '), item.lastError ? 'warn' : 'good');
+        : badge(item.status === 'active' ? VIP_TYPES[vipType(item)] : String(item.status || 'Managed').replace(/_/g, ' '), item.lastError ? 'warn' : 'good');
       const actions = [];
       if (item.canExtend) actions.push(button('extend', item.userId, 'Extend'));
       if (item.canMakePermanent) actions.push(button('permanent', item.userId, 'Make Permanent'));
       if (item.canRevoke) actions.push(button('revoke', item.userId, 'Revoke', { danger: true }));
       const permanentDetail = permanent ? `<div class="detail">${esc(item.originDetail || (item.origin === 'external' || item.managed === false ? 'No QwertBot grant record. No automatic expiry.' : 'No automatic expiry. Can be removed manually.'))}</div>` : '';
       const pendingRemoval = ['revoking', 'revoke_pending'].includes(item.status) ? '<div class="detail warn">Removal pending</div>' : '';
-      return `<tr><td>${viewer(item)}</td><td>${status}${permanentDetail}${pendingRemoval}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</td><td>${permanent ? 'No expiry' : `${esc(date(item.expiresAt))}<div class="detail">${esc(remaining(item.expiresAt))}</div>`}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">Read-only</span>'}</div></td></tr>`;
+      return `<tr><td>${viewer(item)}</td><td>${status}${permanentDetail}${pendingRemoval}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</td><td>${permanent ? 'No expiry' : session ? esc(sessionExpiry(item)) : `${esc(date(item.expiresAt))}<div class="detail">${esc(remaining(item.expiresAt))}</div>`}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">Read-only</span>'}</div></td></tr>`;
     });
     $('vipMembersBody').innerHTML = rows.join('') || `<tr><td colspan="4" class="vip-empty">${query || filter !== 'all' ? 'No VIPs match this filter.' : 'No VIPs to show yet. Create a reward or grant VIP above.'}</td></tr>`;
-    $('vipManagedCount').textContent = people.filter((item) => !permanentMember(item)).length;
+    $('vipManagedCount').textContent = people.filter((item) => !permanentMember(item) && vipType(item) === 'temporary').length;
+    $('vipSessionCount').textContent = people.filter((item) => vipType(item) === 'stream_session').length;
     $('vipPermanentCount').textContent = people.filter(permanentMember).length;
   }
 
@@ -326,30 +470,39 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     const rewards = Array.isArray(state?.rewards) ? state.rewards : [];
     $('vipRewardList').innerHTML = rewards.map((item) => {
       const configured = item.configured !== false;
-      const live = configured && item.enabled !== false && !item.paused;
-      const status = !configured ? 'Needs configuration' : item.paused ? 'Paused' : item.enabled === false ? 'Disabled' : 'Enabled';
+      const session = vipType(item) === 'stream_session';
+      const manuallyPaused = item.manualPaused ?? Boolean(item.paused && !item.autoPausedReason);
+      const autoPaused = Boolean(item.autoPausedReason);
+      const live = configured && item.enabled !== false && !manuallyPaused && !autoPaused;
+      const status = !configured ? 'Needs configuration' : item.enabled === false ? 'Disabled' : manuallyPaused ? 'Manually paused' : autoPaused ? 'Automatically paused' : 'Enabled';
       const limits = [];
       if (Number(item.globalCooldownSeconds) > 0) limits.push(`${Number(item.globalCooldownSeconds).toLocaleString()}s cooldown`);
-      if (Number(item.maxPerStream) > 0) limits.push(`${Number(item.maxPerStream).toLocaleString()} per stream`);
-      if (Number(item.maxPerUserPerStream) > 0) limits.push(`${Number(item.maxPerUserPerStream).toLocaleString()} per viewer per stream`);
+      if (Number(item.maxPerStream) > 0 && !session) limits.push(`${Number(item.maxPerStream).toLocaleString()} per stream`);
+      if (Number(item.maxPerUserPerStream) > 0) limits.push(`${Number(item.maxPerUserPerStream).toLocaleString()} per viewer per Twitch stream`);
       const repeatHelp = vipType(item) === 'permanent'
         ? 'Redeem only without an active VIP. Existing VIPs are refunded. Permanent VIP has no automatic expiry and can still be removed manually.'
-        : 'Viewers must wait for their current VIP to expire before redeeming another VIP reward. Attempts while VIP is active are refunded.';
-      const responsesOn = item.responses?.enabled === true;
-      const responseCount = RESPONSE_FIELDS.filter(([key]) => String(item.responses?.[key] || '').trim()).length;
-      const responseSummary = configured ? `<div class="detail">Chat responses: ${responsesOn ? `${responseCount} of 6 outcomes enabled` : 'Off'}</div>` : '';
-      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · ${esc(configured ? entitlement(item) : 'VIP type not configured')}</div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, item.paused ? 'Resume' : 'Pause') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">This reward belongs to QwertBot but has no VIP settings saved. Configure it before enabling VIP automation.</p>' : `<div class="detail">${esc(repeatHelp)}</div>`}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
-    }).join('') || '<div class="vip-empty">No QwertBot rewards yet. Create a VIP reward to add it to the channel’s reward menu.</div>';
+        : session ? 'Lasts until this stream session ends after disconnect grace. Viewers with an active VIP are refunded.'
+          : 'Viewers must wait for their current VIP to expire before redeeming another VIP reward. Attempts while VIP is active are refunded.';
+      const effective = item.effectiveResponses || (responseMode(item) === 'inherit' ? sharedResponses() : item.responses);
+      const responsesOn = sharedResponses().enabled !== false && effective?.enabled === true;
+      const responseCount = RESPONSE_FIELDS.filter(([key]) => String(effective?.[key] || '').trim()).length;
+      const responseSummary = configured ? `<div class="detail">Chat responses: ${responseMode(item) === 'inherit' ? 'Shared' : 'Custom'} · ${responsesOn ? `${responseCount} of ${RESPONSE_FIELDS.length} outcomes enabled` : 'Off'}</div>` : '';
+      const quota = session && configured ? `<div class="detail">This session: ${esc(Number(item.sessionSuccessful || 0).toLocaleString())}${Number(item.maxPerStream) > 0 ? ` of ${esc(Number(item.maxPerStream).toLocaleString())}` : ''} successful VIPs${Number(item.maxPerStream) > 0 ? '' : ' · No session limit'}${Number(item.sessionReserved) > 0 ? ` · ${esc(Number(item.sessionReserved).toLocaleString())} reserved while requests resolve` : ''}</div>` : '';
+      const autoReason = ['offline', 'not_live'].includes(item.autoPausedReason) ? 'Automatically paused while the stream is offline. It can resume when a live session is confirmed.'
+        : ['session_limit', 'quota', 'session_full'].includes(item.autoPausedReason) ? 'Automatically paused because this session’s VIP quota is full or reserved by a request that is still resolving.'
+          : autoPaused ? 'Automatically paused while session eligibility is checked.' : '';
+      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · ${esc(configured ? entitlement(item) : 'VIP type not configured')}</div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, manuallyPaused ? 'Remove manual pause' : 'Pause manually') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">This reward belongs to QwertBot but has no VIP settings saved. Configure it before enabling VIP automation.</p>' : `<div class="detail">${esc(repeatHelp)}</div>`}${quota}${autoReason ? `<div class="detail warn">${esc(autoReason)}${manuallyPaused ? ' A manual pause is also active.' : ''}</div>` : ''}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
+    }).join('') || '<div class="vip-empty">No QwertBot rewards yet. Create a VIP reward, or use the First! preset to review its settings before creating it.</div>';
   }
 
   function renderRedemptions() {
     const redemptions = Array.isArray(state?.redemptions) ? state.redemptions : [];
-    const needsAttention = (item) => ['review', 'refund_pending', 'fulfill_pending', 'external_fulfilled'].includes(item.status)
+    const needsAttention = (item) => item.sessionQuotaHeld === true || ['review', 'refund_pending', 'fulfill_pending', 'external_fulfilled'].includes(item.status)
       || (!['fulfilled', 'refunded', 'canceled', 'failed'].includes(item.status) && Boolean(item.lastError));
     $('vipAttentionCount').textContent = redemptions.filter(needsAttention).length;
     const filtered = $('vipRedemptionFilter').value === 'attention' ? redemptions.filter(needsAttention) : redemptions;
     $('vipRedemptionsBody').innerHTML = filtered.map((item) => {
-      const tone = ['fulfilled', 'refunded'].includes(item.status) ? 'good' : needsAttention(item) ? 'warn' : 'neutral';
+      const tone = needsAttention(item) ? 'warn' : ['fulfilled', 'refunded'].includes(item.status) ? 'good' : 'neutral';
       const actions = [];
       const manual = item.source === 'manual';
       if (item.canVerify) actions.push(button(manual ? 'verify-manual' : 'verify-redemption', item.redemptionId, 'Verify Status'));
@@ -358,15 +511,18 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       if (item.canReject) actions.push(button(manual ? 'close-manual' : 'reject-redemption', item.redemptionId, manual ? 'Close Request' : 'Reject & Refund', { danger: true }));
       const showEvidence = item.canVerify || item.recovery?.checkedAt || needsAttention(item);
       const confirmation = item.confirmation?.confirmedAt ? `<div class="detail vip-confirmation-audit">Confirmed through authenticated WebUI · ${esc(date(item.confirmation.confirmedAt))}<br>Shared moderator session; individual moderator identity is not recorded.</div>` : '';
-      return `<tr><td>${viewer(item)}<div class="detail">${esc(date(item.redeemedAt))}</div></td><td>${esc(item.rewardTitle || (manual ? 'Manual VIP' : 'VIP reward'))}<div class="detail">${esc(entitlement(item))}</div></td><td class="vip-recovery-result">${badge(REDEMPTION_LABELS[item.status] || String(item.status || 'Unknown').replace(/_/g, ' '), tone)}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}${item.expiresAt && vipType(item) !== 'permanent' ? `<div class="detail">VIP expiry: ${esc(date(item.expiresAt))}</div>` : ''}${showEvidence ? recoveryMarkup(item) : ''}${confirmation}${chatNoticeMarkup(item)}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
+      return `<tr><td>${viewer(item)}<div class="detail">${esc(date(item.redeemedAt))}</div></td><td>${esc(item.rewardTitle || (manual ? 'Manual VIP' : 'VIP reward'))}<div class="detail">${esc(entitlement(item))}</div></td><td class="vip-recovery-result">${badge(REDEMPTION_LABELS[item.status] || String(item.status || 'Unknown').replace(/_/g, ' '), tone)}${item.sessionQuotaHeld ? ` ${badge('Session quota held', 'warn')}` : ''}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}${item.expiresAt && vipType(item) !== 'permanent' ? `<div class="detail">VIP expiry: ${esc(date(item.expiresAt))}</div>` : ''}${showEvidence ? recoveryMarkup(item) : ''}${confirmation}${chatNoticeMarkup(item)}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
     }).join('') || `<tr><td colspan="4" class="vip-empty">${$('vipRedemptionFilter').value === 'attention' ? 'No redemptions need attention.' : 'Reward requests will appear here when viewers redeem a configured VIP reward.'}</td></tr>`;
   }
 
   function render() {
     renderAuthorization();
+    renderSession();
     renderMembers();
     renderRewards();
     renderRedemptions();
+    renderSettings();
+    if ($('vipDurationDialog').open && !extendingUserId) updateTypeFields('grant');
     if ($('vipConfirmDialog').open && confirmingRedemptionId) {
       const current = (state?.redemptions || []).find((item) => item.redemptionId === confirmingRedemptionId);
       if (current) $('vipConfirmEvidence').innerHTML = recoveryMarkup(current);
@@ -424,24 +580,37 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function entitlementPayload(typeId, prefix) {
     const type = $(typeId).value;
-    if (!['temporary', 'permanent'].includes(type)) throw new Error('Choose Temporary VIP or Permanent VIP.');
-    return type === 'permanent' ? { vipType: 'permanent' } : { vipType: 'temporary', ...durationPayload(prefix) };
+    if (!Object.hasOwn(VIP_TYPES, type)) throw new Error('Choose Temporary VIP, Stream Session VIP, or Permanent VIP.');
+    return type === 'temporary' ? { vipType: type, ...durationPayload(prefix) } : { vipType: type };
   }
 
   function updateTypeFields(kind, { renameDefaults = false } = {}) {
     const reward = kind === 'reward';
     const typeId = reward ? 'vipRewardType' : 'vipGrantType';
     const prefix = reward ? 'vipRewardDuration' : 'vipGrantDuration';
-    const type = $(typeId).value === 'permanent' ? 'permanent' : 'temporary';
+    const type = Object.hasOwn(VIP_TYPES, $(typeId).value) ? $(typeId).value : 'temporary';
     const permanent = type === 'permanent';
-    $(`${prefix}Fields`).hidden = permanent;
-    $(`${prefix}Amount`).disabled = permanent;
-    $(`${prefix}Unit`).disabled = permanent;
-    $(`${prefix}Amount`).required = !permanent;
+    const session = type === 'stream_session';
+    const timed = type === 'temporary';
+    $(`${prefix}Fields`).hidden = !timed;
+    $(`${prefix}Amount`).disabled = !timed;
+    $(`${prefix}Unit`).disabled = !timed;
+    $(`${prefix}Amount`).required = timed;
     $(`${prefix}Help`).textContent = permanent
       ? 'Permanent VIP has no automatic expiry. It can still be removed manually.'
+      : session ? reward ? 'Lasts until this stream session ends after disconnect grace. Brief reconnects stay in the same session.'
+        : 'QwertBot will check Twitch before granting Stream Session VIP. A confirmed live stream is required. VIP lasts until that session ends after disconnect grace.'
       : reward ? '1 minute to 365 days. Time starts when VIP is assigned. Viewers must wait for it to expire before redeeming another VIP reward.'
         : 'Choose from 1 minute to 365 days. A day is exactly 24 hours.';
+    if (!reward) $('vipSaveDurationBtn').textContent = extendingUserId ? 'Extend VIP' : session ? 'Check stream & grant VIP' : 'Grant VIP';
+    if (reward) {
+      $('vipRewardSessionNotice').hidden = !session;
+      $('vipRewardMaxPerStreamLabel').textContent = session ? 'Successful VIPs per session' : 'Maximum per stream';
+      $('vipRewardLimitsHelp').textContent = session
+        ? 'QwertBot counts successful VIP grants in the same stream session. Refunded attempts that never granted VIP do not use a place. A granted VIP still counts if removed later. Requests being resolved can reserve a place. Brief reconnects keep the quota. Use 0 for no limit.'
+        : 'Use 0 for no limit. A cooldown of at least 60 seconds is shown in Twitch’s reward menu.';
+      if (session && renameDefaults && !editingRewardId && !Number($('vipRewardMaxPerStream').value)) $('vipRewardMaxPerStream').value = 1;
+    }
     if (reward && renameDefaults && !editingRewardId) {
       if (Object.values(DEFAULT_REWARD_TITLES).includes($('vipRewardTitle').value)) $('vipRewardTitle').value = DEFAULT_REWARD_TITLES[type];
       if (Object.values(DEFAULT_REWARD_PROMPTS).includes($('vipRewardPrompt').value)) $('vipRewardPrompt').value = DEFAULT_REWARD_PROMPTS[type];
@@ -453,27 +622,29 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $(`${prefix}Amount`).max = Math.floor(MAX_DURATION_SECONDS / unitSeconds);
   }
 
-  function openReward(rewardId = null) {
+  function openReward(rewardId = null, { first = false } = {}) {
     const reward = (state?.rewards || []).find((item) => item.rewardId === rewardId);
+    const draft = reward || (first ? { title: 'First!', cost: 1, prompt: DEFAULT_REWARD_PROMPTS.stream_session, vipType: 'stream_session', maxPerStream: 1 } : null);
     editingRewardId = reward?.rewardId || null;
     $('vipRewardDialogTitle').textContent = reward ? reward.configured === false ? 'Configure VIP Reward' : 'Edit VIP Reward' : 'Create VIP Reward';
-    $('vipRewardTitle').value = reward?.title || DEFAULT_REWARD_TITLES.temporary;
-    $('vipRewardCost').value = reward?.cost ?? '';
-    $('vipRewardPrompt').value = reward?.prompt ?? DEFAULT_REWARD_PROMPTS.temporary;
-    $('vipRewardType').value = vipType(reward);
+    $('vipRewardTitle').value = draft?.title || DEFAULT_REWARD_TITLES.temporary;
+    $('vipRewardCost').value = draft?.cost ?? '';
+    $('vipRewardPrompt').value = draft?.prompt ?? DEFAULT_REWARD_PROMPTS.temporary;
+    $('vipRewardType').value = vipType(draft);
     $('vipRewardDurationAmount').value = reward?.durationAmount || 7;
     $('vipRewardDurationUnit').value = DURATION_UNITS[reward?.durationUnit] ? reward.durationUnit : 'days';
     $('vipRewardCooldown').value = Number(reward?.globalCooldownSeconds || 0);
-    $('vipRewardMaxPerStream').value = Number(reward?.maxPerStream || 0);
+    $('vipRewardMaxPerStream').value = Number(draft?.maxPerStream || 0);
     $('vipRewardMaxPerUser').value = Number(reward?.maxPerUserPerStream || 0);
     $('vipRewardEnabled').checked = reward ? reward.enabled !== false : true;
-    $('vipRewardPaused').checked = Boolean(reward?.paused);
+    $('vipRewardPaused').checked = reward?.manualPaused ?? Boolean(reward?.paused && !reward?.autoPausedReason);
     $('vipSaveRewardBtn').textContent = reward ? 'Save Reward' : 'Create on Twitch';
     message('vipRewardDialogMessage');
     updateDurationMax('vipRewardDuration');
     updateTypeFields('reward');
     loadResponses(reward);
     descriptionNotice();
+    if (first) message('vipRewardDialogMessage', 'First! preset loaded. Review these settings, then choose Create on Twitch. No reward has been created yet.');
     openDialog('vipRewardDialog');
     $('vipRewardTitle').focus();
   }
@@ -492,7 +663,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipGrantTypeField').hidden = Boolean(person);
     $('vipDurationDescription').textContent = person
       ? `Adds time to the later of now or the current expiry (${date(person.expiresAt)}).`
-      : 'Enter the Twitch username and choose Temporary VIP or Permanent VIP. Permanent VIP has no automatic expiry.';
+      : 'Choose Temporary VIP, Stream Session VIP, or Permanent VIP. A Stream Session VIP requires a live session; Permanent VIP has no automatic expiry.';
     $('vipSaveDurationBtn').textContent = person ? 'Extend VIP' : 'Grant VIP';
     message('vipDurationDialogMessage');
     updateDurationMax('vipGrantDuration');
@@ -512,6 +683,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipConfirmEvidence').innerHTML = recoveryMarkup(item);
     $('vipConfirmEffect').textContent = vipType(item) === 'permanent'
       ? 'QwertBot will adopt the viewer’s current Twitch VIP badge for this request as Permanent VIP. There will be no automatic expiry; it can still be removed manually.'
+      : vipType(item) === 'stream_session' ? 'QwertBot will adopt the viewer’s current Twitch VIP badge for this request’s stream session. It will be removed when that session ends after disconnect grace.'
       : `QwertBot will adopt the viewer’s current Twitch VIP badge for this request as Temporary VIP. Its ${duration(item)} expiry will start when you confirm.`;
     $('vipConfirmPointEffect').textContent = manual
       ? 'This is a manual request. No channel points are involved.'
@@ -523,13 +695,14 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     openDialog('vipConfirmDialog');
   }
 
-  async function mutate(url, body, { method = 'POST', target = 'vipMessage', success = 'Saved.', close = null, pending = 'Applying...' } = {}) {
+  async function mutate(url, body, { method = 'POST', target = 'vipMessage', success = 'Saved.', close = null, pending = 'Applying...', afterSave } = {}) {
     if (busy) return;
     busy = true;
     applyControls();
     message(target, pending);
     try {
       const data = await request(url, { method, body });
+      afterSave?.(data);
       const resultMessage = data.grant?.message || data.reward?.message || data.redemption?.message || data.message;
       const outcome = typeof resultMessage === 'string' && resultMessage.trim() ? resultMessage : success;
       if (close) closeDialog(close);
@@ -537,6 +710,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       message('vipMessage', outcome);
       if (loading) await loading.catch(() => {});
       await refresh();
+      return data;
     } catch (err) {
       // A refused action can still reconcile Twitch status or replace recovery
       // evidence. Reload its flags immediately, while preserving the error and
@@ -568,7 +742,8 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
         globalCooldownSeconds: Number($('vipRewardCooldown').value),
         maxPerStream: Number($('vipRewardMaxPerStream').value),
         maxPerUserPerStream: Number($('vipRewardMaxPerUser').value),
-        responses: responsesPayload()
+        responseMode: $('vipRewardResponseMode').value,
+        ...($('vipRewardResponseMode').value === 'override' ? { responses: responsesPayload() } : {})
       };
       if (!body.title) throw new Error('Enter a reward title.');
       if (!Number.isSafeInteger(body.cost) || body.cost < 1 || body.cost > 1000000000) throw new Error('Channel point cost must be a whole number from 1 to 1,000,000,000.');
@@ -580,6 +755,36 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
         success: editingRewardId ? 'Reward updated.' : 'VIP reward created on Twitch.', close: 'vipRewardDialog'
       });
     } catch (err) { message('vipRewardDialogMessage', err.message, true); }
+  });
+
+  $('vipSettingsForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || !$('vipSettingsForm').reportValidity()) return;
+    const reconnectGraceMinutes = Number($('vipReconnectGraceMinutes').value);
+    if (!Number.isSafeInteger(reconnectGraceMinutes) || reconnectGraceMinutes < 0 || reconnectGraceMinutes > 60) {
+      message('vipSettingsMessage', 'Choose a whole-number disconnect grace from 0 to 60 minutes.', true);
+      return;
+    }
+    await mutate('/vips/settings', { reconnectGraceMinutes }, {
+      method: 'PATCH', target: 'vipSettingsMessage', success: 'Stream session settings saved.', afterSave: () => { settingsDirty = false; }
+    });
+  });
+
+  $('vipResponseSettingsForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || !$('vipResponseSettingsForm').reportValidity()) return;
+    try {
+      const shared = responseEditorTarget === 'shared';
+      const mode = $('vipSharedResponseMode').value;
+      const body = shared ? { responses: responsesPayload('shared') }
+        : { responseMode: mode, ...(mode === 'override' ? { responses: responsesPayload('shared') } : {}) };
+      if (!shared && !selectedResponseReward()) throw new Error('This reward is no longer available. Refresh and choose another response target.');
+      if (!shared && selectedResponseReward().configured === false) throw new Error('Configure this reward’s VIP settings in Channel Point Rewards before saving its responses.');
+      await mutate(shared ? '/vips/settings' : `/vips/rewards/${encodeURIComponent(responseEditorTarget)}`, body, {
+        method: 'PATCH', target: 'vipResponseSettingsMessage', success: shared ? 'Shared responses saved.' : 'Reward responses saved.',
+        afterSave: () => { responseSettingsDirty = false; }
+      });
+    } catch (err) { message('vipResponseSettingsMessage', err.message, true); }
   });
 
   $('vipDurationForm').addEventListener('submit', (event) => {
@@ -621,11 +826,12 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     if (action === 'confirm-redemption' || action === 'confirm-manual') return openConfirmation(id);
     if (action === 'pause-reward') {
       const reward = (state?.rewards || []).find((item) => item.rewardId === id);
-      if (reward) void mutate(`/vips/rewards/${encoded}`, { paused: !reward.paused }, { method: 'PATCH', success: reward.paused ? 'Reward resumed.' : 'Reward paused. Existing VIP expiry timers remain active.' });
+      const manuallyPaused = reward?.manualPaused ?? Boolean(reward?.paused && !reward?.autoPausedReason);
+      if (reward) void mutate(`/vips/rewards/${encoded}`, { paused: !manuallyPaused }, { method: 'PATCH', success: manuallyPaused ? 'Manual pause removed. Automatic session pauses still apply.' : 'Reward manually paused. Existing VIP expiries remain active.' });
     } else if (action === 'revoke') {
       const removalText = person && permanentMember(person)
         ? `Remove Permanent VIP from ${name} now?`
-        : `Remove Temporary VIP from ${name} now and cancel their automatic expiry?`;
+        : `Remove ${VIP_TYPES[vipType(person)]} from ${name} now and cancel their automatic expiry?`;
       if (window.confirm(removalText)) void mutate(`/vips/grants/${encoded}/revoke`, {}, { success: 'VIP revocation processed. Check the status below.' });
     } else if (action === 'permanent') {
       if (window.confirm(`Give ${name} Permanent VIP? QwertBot will stop their automatic expiry. You can still remove VIP manually.`)) void mutate(`/vips/grants/${encoded}/permanent`, {}, { success: 'VIP changed to Permanent VIP. Automatic expiry is stopped.' });
@@ -642,7 +848,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function selectView(view) {
     activeView = view;
-    for (const key of ['members', 'rewards', 'redemptions']) {
+    for (const key of ['members', 'rewards', 'redemptions', 'settings']) {
       const selected = key === view;
       $(`vip${key[0].toUpperCase() + key.slice(1)}View`).hidden = !selected;
       $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).classList.toggle('active', selected);
@@ -650,8 +856,9 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     }
   }
 
-  for (const key of ['members', 'rewards', 'redemptions']) $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).onclick = () => selectView(key);
+  for (const key of ['members', 'rewards', 'redemptions', 'settings']) $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).onclick = () => selectView(key);
   $('vipCreateRewardBtn').onclick = () => openReward();
+  $('vipFirstPresetBtn').onclick = () => openReward(null, { first: true });
   $('vipGrantBtn').onclick = () => openDuration();
   $('vipRefreshBtn').onclick = () => void refresh({ announce: true }).catch(() => {});
   $('vipConnectionsBtn').onclick = () => onOpenConnections?.();
@@ -659,13 +866,39 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   $('vipMemberFilter').onchange = () => { renderMembers(); applyControls(); };
   $('vipRedemptionFilter').onchange = () => { renderRedemptions(); applyControls(); };
   $('vipRewardType').onchange = () => { updateTypeFields('reward', { renameDefaults: true }); renderResponsePreview(); descriptionNotice(); };
-  $('vipGrantType').onchange = () => updateTypeFields('grant');
+  $('vipGrantType').onchange = () => { updateTypeFields('grant'); applyControls(); };
   $('vipConfirmOwnership').onchange = applyControls;
   for (const prefix of ['vipRewardDuration', 'vipGrantDuration']) $(`${prefix}Unit`).onchange = () => { updateDurationMax(prefix); if (prefix === 'vipRewardDuration') renderResponsePreview(); };
-  for (const [, id] of RESPONSE_FIELDS) $(id).addEventListener('input', renderResponsePreview);
-  for (const id of ['vipRewardTitle', 'vipRewardCost', 'vipRewardDurationAmount']) $(id).addEventListener('input', renderResponsePreview);
-  $('vipResponsesEnabled').onchange = renderResponsePreview;
-  $('vipResponsePreviewType').onchange = renderResponsePreview;
+  for (const [, id] of RESPONSE_FIELDS) $(id).addEventListener('input', () => renderResponsePreview());
+  for (const id of ['vipRewardTitle', 'vipRewardCost', 'vipRewardDurationAmount']) $(id).addEventListener('input', () => renderResponsePreview());
+  $('vipResponsesEnabled').onchange = () => renderResponsePreview();
+  $('vipResponsePreviewType').onchange = () => renderResponsePreview();
+  $('vipRewardResponseMode').onchange = () => { updateRewardResponseMode(); renderResponsePreview(); };
+  $('vipReconnectGraceMinutes').addEventListener('input', () => { settingsDirty = true; $('vipSettingsUnsaved').textContent = 'Unsaved settings'; applyControls(); });
+  $('vipResetSettingsBtn').onclick = () => { settingsDirty = false; renderSettings(); message('vipSettingsMessage'); applyControls(); };
+  const markResponsesDirty = () => { responseSettingsDirty = true; $('vipResponsesUnsaved').textContent = 'Unsaved responses'; renderResponsePreview('shared'); applyControls(); };
+  for (const [, id] of RESPONSE_FIELDS) responseField(id, 'shared').addEventListener('input', markResponsesDirty);
+  $('vipSharedResponsesEnabled').onchange = markResponsesDirty;
+  $('vipSharedResponsePreviewType').onchange = () => renderResponsePreview('shared');
+  $('vipSharedResponseVipType').onchange = () => renderResponsePreview('shared');
+  $('vipSharedResponseMode').onchange = () => {
+    if (responseEditorTarget === 'shared') return;
+    if (responseEditorMode === 'override') responseOverrideDraft = rawResponses('shared');
+    responseEditorMode = $('vipSharedResponseMode').value;
+    fillResponses(responseEditorMode === 'inherit' ? sharedResponses() : responseOverrideDraft, 'shared');
+    markResponsesDirty();
+  };
+  $('vipResponseTarget').onchange = () => {
+    const next = $('vipResponseTarget').value;
+    if (next === responseEditorTarget) return;
+    if (responseSettingsDirty && !window.confirm('Discard unsaved response edits and switch to another response target?')) { $('vipResponseTarget').value = responseEditorTarget; return; }
+    responseEditorTarget = next;
+    loadResponseSettings();
+    message('vipResponseSettingsMessage');
+    $('vipResponsesUnsaved').textContent = '';
+    applyControls();
+  };
+  $('vipResetResponsesBtn').onclick = () => { loadResponseSettings(); $('vipResponsesUnsaved').textContent = ''; message('vipResponseSettingsMessage'); applyControls(); };
   $('vipRewardPrompt').addEventListener('input', descriptionNotice);
   for (const [buttonId, dialogId] of [['vipCancelRewardBtn', 'vipRewardDialog'], ['vipCloseRewardBtn', 'vipRewardDialog'], ['vipCancelDurationBtn', 'vipDurationDialog'], ['vipCloseDurationBtn', 'vipDurationDialog'], ['vipCancelConfirmBtn', 'vipConfirmDialog'], ['vipCloseConfirmBtn', 'vipConfirmDialog']]) {
     $(buttonId).onclick = () => { if (!busy) closeDialog(dialogId); };

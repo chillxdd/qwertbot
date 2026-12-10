@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   DEFAULT_VIP_RESPONSES, RESPONSE_KEYS, VIP_RESPONSE_TOKENS, MAX_VIP_RESPONSE_LENGTH,
-  normalizeVipResponses, validateVipResponsePatch, selectVipResponseOutcome, renderVipResponse
+  normalizeVipResponses, validateVipResponsePatch, validateVipResponseMode, selectVipResponseOutcome, renderVipResponse
 } = require('../services/vipResponses');
 
 const variables = {
@@ -24,6 +24,17 @@ test('new response defaults are enabled and partial edits preserve saved templat
   assert.deepEqual(current, snapshot);
   assert.deepEqual(validateVipResponsePatch({ success: '  ' }), { success: '' });
   assert.equal(normalizeVipResponses({}, { ...DEFAULT_VIP_RESPONSES, enabled: false }).enabled, false);
+});
+
+test('shared defaults add the session outcome without changing existing overrides or blank outcomes', () => {
+  const old = { enabled: false, success: 'My success {user}', alreadyTemporary: '', alreadyPermanent: 'Existing VIP.',
+    failed: '', review: 'Please wait.', refundPending: '' };
+  const normalized = normalizeVipResponses({}, old);
+  for (const [key, value] of Object.entries(old)) assert.equal(normalized[key], value);
+  assert.equal(normalized.alreadySession, DEFAULT_VIP_RESPONSES.alreadySession);
+  assert.equal(validateVipResponseMode('inherit'), 'inherit');
+  assert.equal(validateVipResponseMode('override'), 'override');
+  for (const value of [null, '', 'custom', 'INHERIT', true, [], {}]) assert.throws(() => validateVipResponseMode(value), { code: 'VIP_VALIDATION_ERROR' });
 });
 
 test('response input rejects nested state, unknown keys, arrays, non-text fields, and non-boolean enable flags', () => {
@@ -66,6 +77,25 @@ test('Permanent VIP has no automatic duration or expiry and cannot expose an arb
   assert.equal(renderVipResponse(config, 'success', { ...variables, vip_type: 'permanent', duration: null, expires_at: null }),
     'Permanent VIP; no automatic expiry; no automatic expiry.');
   assert.doesNotMatch(renderVipResponse(config, 'success', { ...variables, vip_type: 'secret injected type' }), /secret/);
+});
+
+test('Stream Session VIP uses session wording instead of a fabricated fixed expiry', () => {
+  const config = normalizeVipResponses({ success: '{vip_type}; {duration}; {remaining}; {expires_at}.' });
+  assert.equal(renderVipResponse(config, 'success', { ...variables, vip_type: 'stream_session', duration: null, expires_at: null }),
+    'Stream Session VIP; until this stream session ends; until this stream session ends; stream end (after disconnect grace).');
+  assert.equal(renderVipResponse(DEFAULT_VIP_RESPONSES, 'success', { ...variables, vip_type: 'stream_session', duration: null }),
+    '@viewer_1, you now have Stream Session VIP (until this stream session ends)!');
+});
+
+test('existing session refusal uses the blocking session even when the requested VIP is permanent', () => {
+  const config = normalizeVipResponses({ alreadySession: '{remaining}; {expires_at}; {reason}' });
+  assert.equal(renderVipResponse(config, 'alreadySession', { ...variables, vip_type: 'permanent', duration: null }),
+    'until this stream session ends; stream end (after disconnect grace); You had Stream Session VIP when this request was checked.');
+  assert.equal(selectVipResponseOutcome({ status: 'refunded', twitchStatus: 'CANCELED', failureReason: 'alreadySession' }), 'alreadySession');
+  assert.equal(selectVipResponseOutcome({ status: 'refund_pending', twitchStatus: 'UNFULFILLED', failureReason: 'alreadySession' }), 'refundPending');
+  const temporaryBlock = normalizeVipResponses({ alreadyTemporary: '{remaining}; {expires_at}' });
+  assert.equal(renderVipResponse(temporaryBlock, 'alreadyTemporary', { ...variables, vip_type: 'stream_session' }),
+    '1 day 1 hour; 2026-12-16 12:34:56 UTC');
 });
 
 test('a blocked Permanent VIP request still reports the existing Temporary VIP expiry and frozen remaining time', () => {
@@ -114,9 +144,23 @@ test('reason comes from an allowlisted summary and never from raw exceptions or 
   assert.equal(renderVipResponse(config, 'refundPending', unsafe), 'The Channel Point refund has not been confirmed yet.');
 });
 
+test('session failures have friendly allowlisted reasons after a confirmed refund', () => {
+  const config = normalizeVipResponses({ failed: '{reason} Your points were refunded.' });
+  const reasons = {
+    sessionOffline: 'This request was outside a verified live stream session.',
+    sessionEnded: 'The stream session tied to this request has ended.',
+    sessionLimit: 'This reward has already reached its limit for this stream session.'
+  };
+  for (const [failureReason, wording] of Object.entries(reasons)) {
+    const outcome = selectVipResponseOutcome({ status: 'refunded', twitchStatus: 'CANCELED', failureReason });
+    assert.equal(outcome, 'failed');
+    assert.equal(renderVipResponse(config, outcome, { ...variables, reason: failureReason }), `${wording} Your points were refunded.`);
+  }
+});
+
 test('notices claim success or refunded points only with matching confirmed Twitch terminal status', () => {
   assert.equal(selectVipResponseOutcome({ status: 'fulfilled', twitchStatus: 'FULFILLED' }), 'success');
-  for (const failureReason of ['alreadyTemporary', 'alreadyPermanent', 'assignmentFailed', 'rejected']) {
+  for (const failureReason of ['alreadyTemporary', 'alreadySession', 'alreadyPermanent', 'assignmentFailed', 'rejected']) {
     assert.equal(selectVipResponseOutcome({ status: 'refunded', twitchStatus: 'CANCELED', failureReason }),
       failureReason.startsWith('already') ? failureReason : 'failed');
   }

@@ -95,7 +95,8 @@ function responseError(response, operation, mutating, nowMs) {
     message = 'Twitch broadcaster authorization needs to be renewed in Diagnostics.';
     Object.assign(options, { code: 'TWITCH_AUTH_REQUIRED', reauthorizationRequired: true });
   } else if (status === 403) {
-    message = operation.includes('reward') || operation.includes('redemption')
+    message = operation === 'get_stream' ? 'Twitch denied stream status access. Reauthorize the configured broadcaster in Diagnostics.'
+      : operation.includes('reward') || operation.includes('redemption')
       ? 'Twitch denied reward access. Channel Points require an eligible broadcaster, and only the app that created a reward can manage its requests.'
       : 'Twitch denied VIP access. Reauthorize the configured broadcaster in Diagnostics.';
     options.code = 'TWITCH_ACCESS_DENIED';
@@ -217,12 +218,18 @@ function createTwitchVipApi(options = {}) {
     });
   }
 
-  async function request({ path, operation, method = 'GET', query = {}, body, scopes = [], includeBroadcaster = true, noContent = false }) {
+  async function request({ path, operation, method = 'GET', query = {}, body, scopes = [], includeBroadcaster = true,
+    noContent = false, expectedBroadcasterId = '', expectedStatus = null }) {
     const clientId = getClientId();
     if (!clientId) throw new TwitchVipApiError('TWITCH_CLIENT_ID is not configured.', { status: 503, code: 'TWITCH_CONFIG_REQUIRED' });
     let auth = await authRecord(scopes);
     const mutating = !['GET', 'HEAD'].includes(method);
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (expectedBroadcasterId && String(auth.twitchUserId) !== expectedBroadcasterId) {
+        throw new TwitchVipApiError('The configured broadcaster changed during the stream check. Try again.', {
+          status: 409, code: 'TWITCH_CHANNEL_MISMATCH', retryable: true
+        });
+      }
       const url = new URL(path, API_ROOT);
       if (includeBroadcaster) url.searchParams.set('broadcaster_id', identifier(auth.twitchUserId, 'broadcaster ID', true));
       for (const [key, value] of Object.entries(query)) {
@@ -252,6 +259,7 @@ function createTwitchVipApi(options = {}) {
         continue;
       }
       if (!response.ok) throw responseError(response, operation, mutating, now());
+      if (expectedStatus !== null && response.status !== expectedStatus) throw unconfirmed(operation, mutating);
       if (noContent) {
         if (response.status !== 204) throw unconfirmed(operation, mutating);
         return true;
@@ -291,6 +299,38 @@ function createTwitchVipApi(options = {}) {
 
   async function listVips() {
     return allPages({ path: 'channels/vips', operation: 'list_vips', scopes: READ_VIPS, query: { first: 100 } });
+  }
+  async function getStream() {
+    const owner = String(await getBroadcasterId() || '').trim();
+    if (!/^\d{1,25}$/u.test(owner)) {
+      throw new TwitchVipApiError('Authorize the configured broadcaster in Diagnostics before checking its stream session.', {
+        status: 401, code: 'TWITCH_AUTH_REQUIRED', reauthorizationRequired: true
+      });
+    }
+    // The broadcaster's own user token also includes streams excluded from
+    // public discovery. An app-token fallback could falsely look offline.
+    const body = await request({ path: 'streams', operation: 'get_stream', includeBroadcaster: false,
+      query: { user_id: owner }, expectedBroadcasterId: owner, expectedStatus: 200 });
+    if (String(await getBroadcasterId() || '') !== owner) {
+      throw new TwitchVipApiError('The configured broadcaster changed during the stream check. Try again.', {
+        status: 409, code: 'TWITCH_CHANNEL_MISMATCH', retryable: true
+      });
+    }
+    // user_id filtering returns every matching stream. Ambiguous or malformed
+    // data must not be treated as offline and trigger session VIP removal.
+    if (body.data.length > 1 || body.pagination?.cursor) throw unconfirmed('get_stream', false);
+    if (!body.data.length) return null;
+    const row = body.data[0];
+    const timestamp = row?.started_at;
+    const rfc3339 = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
+    const day = typeof timestamp === 'string' ? timestamp.slice(0, 10) : '';
+    const calendarDay = new Date(`${day}T00:00:00.000Z`);
+    if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(row.id) ||
+      row.user_id !== owner || row.type !== 'live' || typeof timestamp !== 'string' || !rfc3339.test(timestamp) ||
+      !Number.isFinite(Date.parse(timestamp)) || !Number.isFinite(calendarDay.getTime()) || calendarDay.toISOString().slice(0, 10) !== day) {
+      throw unconfirmed('get_stream', false);
+    }
+    return row;
   }
   async function getVip(userId) {
     const id = identifier(userId, 'viewer ID', true);
@@ -370,7 +410,7 @@ function createTwitchVipApi(options = {}) {
     return row;
   }
 
-  return { getAuthorizationStatus, listVips, getVip, addVip, removeVip, resolveUser,
+  return { getAuthorizationStatus, getStream, listVips, getVip, addVip, removeVip, resolveUser,
     listRewards, createReward, updateReward, listRedemptions, getRedemption, updateRedemption };
 }
 

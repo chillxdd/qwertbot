@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const context = require('../services/reliability/context');
 const { createDeliveryService } = require('../services/reliability/delivery');
 const { createVipResponseSender } = require('../services/vipResponseSender');
+const { DEFAULT_VIP_RESPONSES, renderVipResponse } = require('../services/vipResponses');
 
 const clone = (value) => value == null ? value : structuredClone(value);
 function memoryCollection() {
@@ -164,4 +165,16 @@ test('rendered replies are bounded Unicode chat text and cannot become IRC comma
   const punctuation = fixture();
   await punctuation.sender.sendResponseNotice(punctuation.notice({ text: '...your points were refunded.' }));
   assert.equal(punctuation.calls[0].text, '...your points were refunded.');
+});
+
+test('a Stream Session VIP rejection uses its own confirmed-refund outcome and durable delivery identity', async () => {
+  const f = fixture();
+  const text = renderVipResponse(DEFAULT_VIP_RESPONSES, 'alreadySession', { user: 'viewer', vip_type: 'stream_session', points: 1 });
+  assert.ok(text);
+  const notice = f.notice({ key: 'vip-response:test:99:redeem-1:alreadySession', outcome: 'alreadySession', text });
+  await f.sender.sendResponseNotice(notice);
+  await f.sender.sendResponseNotice(notice);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].text, text);
+  assert.equal((await f.sender.getResponseNoticeStatus(notice.key)).state, 'sent');
 });

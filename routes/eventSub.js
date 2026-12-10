@@ -481,6 +481,14 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
       const timestamp = Date.parse(req.get('Twitch-Eventsub-Message-Timestamp') || '');
       const type = req.body?.subscription?.type || '';
       const event = req.body?.event || {};
+      if (type === 'stream.online' || type === 'stream.offline') {
+        // Stream Session VIP must retain lifecycle evidence even if the recap
+        // inbox discards an old stream or the receiving instance is standby.
+        // The manager only persists a hint here; a worker verifies Twitch's
+        // actual live state before assigning or expiring session VIPs.
+        await getVipManager?.()?.acceptStreamEvent?.({ type, event, messageId,
+          timestamp: Number.isFinite(timestamp) ? timestamp : Date.now() });
+      }
       if (type === 'channel.channel_points_custom_reward_redemption.add' ||
           type === 'channel.channel_points_custom_reward_redemption.update') {
         // Database-only acceptance happens before acknowledging Twitch and before

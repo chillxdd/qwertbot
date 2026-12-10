@@ -16,7 +16,7 @@ function fixture({ connected = true, manager = {} } = {}) {
   const app = Object.fromEntries(['get', 'post', 'patch'].map((method) => [method, (path, ...handlers) => routes.push({ method, path, handlers })]));
   registerVipRoutes(app, { requireModSession, getDatabaseConnected: () => connected, getVipManager: () => manager });
   const invoke = async (path, request = {}) => {
-    const route = routes.find((entry) => entry.path === path);
+    const route = routes.find((entry) => entry.path === path && (!request.method || entry.method === request.method.toLowerCase()));
     const res = { statusCode: 200, headers: {}, status(value) { this.statusCode = value; return this; },
       setHeader(key, value) { this.headers[key] = value; }, json(value) { this.body = value; return this; } };
     const req = { params: {}, body: {}, headers: { cookie: sessionCookie }, ...request };
@@ -33,9 +33,9 @@ function fixture({ connected = true, manager = {} } = {}) {
 
 test('every VIP control and state endpoint requires the existing moderator session', () => {
   const { routes, requireModSession } = fixture();
-  assert.equal(routes.length, 11);
+  assert.equal(routes.length, 13);
   for (const route of routes) assert.equal(route.handlers[0], requireModSession, route.path);
-  assert.equal(routes.filter((route) => route.method === 'get').length, 1);
+  assert.equal(routes.filter((route) => route.method === 'get').length, 2);
 });
 
 test('VIP controls do not run without persistent storage', async () => {
@@ -73,6 +73,75 @@ test('permanent VIP grants ignore durations and client-supplied ownership or ide
     managed: true, protected: false, actor: 'broadcaster' } });
   assert.equal(res.body.success, true);
   assert.deepEqual(args, { username: '@Viewer', vipType: 'permanent' });
+});
+
+test('Stream Session VIP grants delegate session selection to the server and ignore client duration or quota claims', async () => {
+  let args;
+  const { invoke } = fixture({ manager: { grant: async (input) => { args = input; return {}; } } });
+  const res = await invoke('/vips/grants', { body: { username: 'viewer', vipType: 'stream_session', durationAmount: 7,
+    durationUnit: 'days', streamId: 'forged-stream', sessionId: 'other-session', sessionEnded: false, quotaAvailable: true,
+    expiresAt: '2099-01-01', actor: 'owner' } });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(args, { username: 'viewer', vipType: 'stream_session' });
+});
+
+test('shared VIP settings can be read and edited independently with only allowed fields', async () => {
+  const calls = [];
+  const { invoke } = fixture({ manager: {
+    getSettings: async () => { calls.push(['get']); return { reconnectGraceMinutes: 5, responses: { enabled: true } }; },
+    updateSettings: async (input) => { calls.push(['update', input]); return { reconnectGraceMinutes: 0, responses: input.responses }; }
+  } });
+  const get = await invoke('/vips/settings');
+  assert.equal(get.headers['Cache-Control'], 'no-store');
+  assert.equal(get.body.settings.reconnectGraceMinutes, 5);
+  const update = await invoke('/vips/settings', { method: 'patch', body: { reconnectGraceMinutes: 0,
+    responses: { enabled: false, alreadySession: '  Hello\r\n{user}  ' },
+    sessionId: 'forged', streamId: 'wrong', responseSnapshot: {}, actor: 'owner', quota: { consumed: false } } });
+  assert.equal(update.statusCode, 200); assert.equal(update.body.settings.reconnectGraceMinutes, 0);
+  assert.deepEqual(calls, [['get'], ['update', { reconnectGraceMinutes: 0, responses: { enabled: false, alreadySession: 'Hello {user}' } }]]);
+});
+
+test('shared settings validate grace bounds and response patches before reaching the manager', async () => {
+  let calls = 0;
+  const { invoke } = fixture({ manager: { updateSettings: async () => { calls += 1; return {}; } } });
+  for (const reconnectGraceMinutes of [-1, 61, 1.5, '5', true, null, {}, [], Infinity]) {
+    assert.equal((await invoke('/vips/settings', { method: 'patch', body: { reconnectGraceMinutes } })).statusCode, 400);
+  }
+  for (const responses of [null, [], { enabled: 'false' }, { alreadySession: [] }, { alreadySession: '{stream_key}' }, { responseMode: 'override' }]) {
+    assert.equal((await invoke('/vips/settings', { method: 'patch', body: { responses } })).statusCode, 400);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await invoke('/vips/settings', { method: 'patch', body: { reconnectGraceMinutes: 60 } })).statusCode, 200);
+  assert.equal(calls, 1);
+});
+
+test('shared settings require authentication and persistence for both reads and edits', async () => {
+  let calls = 0;
+  const manager = { getSettings: async () => { calls += 1; }, updateSettings: async () => { calls += 1; } };
+  const { invoke } = fixture({ manager });
+  for (const method of ['get', 'patch']) {
+    const res = await invoke('/vips/settings', { method, headers: { cookie: 'sqwert_mod_session=forged' }, body: { reconnectGraceMinutes: 5 } });
+    assert.equal(res.statusCode, 401);
+    assert.equal((await fixture({ connected: false, manager }).invoke('/vips/settings', { method, body: {} })).statusCode, 503);
+  }
+  assert.equal(calls, 0);
+});
+
+test('reward response inheritance modes and session VIP type are explicit and cannot carry session state', async () => {
+  const calls = [];
+  const { invoke } = fixture({ manager: { createReward: async (input) => { calls.push(input); return {}; },
+    updateReward: async (_id, input) => { calls.push(input); return {}; } } });
+  await invoke('/vips/rewards', { body: { title: 'First!', cost: 1, vipType: 'stream_session', responseMode: 'inherit',
+    sessionId: 'forged', quota: 0, effectiveResponses: { enabled: false } } });
+  await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' }, body: { responseMode: 'override',
+    responses: { alreadySession: '' }, sessionWinner: 'viewer' } });
+  assert.deepEqual(calls, [{ title: 'First!', cost: 1, vipType: 'stream_session', responseMode: 'inherit' },
+    { responseMode: 'override', responses: { alreadySession: '' } }]);
+  for (const responseMode of ['custom', 'INHERIT', '', true, null, {}, []]) {
+    const res = await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' }, body: { responseMode } });
+    assert.equal(res.statusCode, 400);
+  }
+  assert.equal(calls.length, 2);
 });
 
 test('reward create and update allow only reward settings including the VIP type', async () => {

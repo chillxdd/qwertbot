@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 
-function setup({ signatureValid = true, acceptVip = async () => {} } = {}) {
+function setup({ signatureValid = true, acceptVip = async () => {}, acceptStream = async () => {} } = {}) {
   const calls = [];
   const originalLoad = Module._load;
   const path = require.resolve('../routes/eventSub');
@@ -30,6 +30,9 @@ function setup({ signatureValid = true, acceptVip = async () => {} } = {}) {
     getVipManager: () => ({ acceptRedemption: async (event) => {
       calls.push(`vip:${event.status}`);
       await acceptVip(event);
+    }, acceptStreamEvent: async (input) => {
+      calls.push(`vip-stream:${input.type}`);
+      await acceptStream(input);
     } })
   });
   async function request({ type = 'channel.channel_points_custom_reward_redemption.add',
@@ -86,4 +89,33 @@ test('subscription verification and unrelated events do not create VIP work', as
   assert.deepEqual(calls, []);
   await request({ type: 'channel.cheer' });
   assert.deepEqual(calls, ['recap-inbox', 'received', 'response:204']);
+});
+
+test('online and offline VIP session evidence persists before acknowledgement and recap filtering', async () => {
+  for (const type of ['stream.online', 'stream.offline']) {
+    const accepted = [];
+    const { calls, request } = setup({ acceptStream: async (input) => { accepted.push(input); } });
+    assert.equal((await request({ type })).statusCode, 204);
+    assert.deepEqual(calls, [`vip-stream:${type}`, 'recap-inbox', 'received', 'response:204']);
+    assert.equal(accepted[0].type, type);
+    assert.equal(accepted[0].messageId, 'message-1');
+    assert.equal(accepted[0].timestamp, Date.parse('2026-01-01T00:00:00Z'));
+  }
+});
+
+test('a session-evidence persistence failure asks Twitch to retry without acknowledging an unrecorded stream end', async () => {
+  const { calls, request } = setup({ acceptStream: async () => { throw new Error('Session store unavailable'); } });
+  assert.equal((await request({ type: 'stream.offline' })).statusCode, 503);
+  assert.deepEqual(calls, ['vip-stream:stream.offline', 'response:503']);
+});
+
+test('unverified stream events cannot create session evidence; verified redeliveries reach the durable dedupe', async () => {
+  const rejected = setup({ signatureValid: false });
+  assert.equal((await rejected.request({ type: 'stream.offline' })).statusCode, 403);
+  assert.deepEqual(rejected.calls, []);
+  const accepted = [];
+  const verified = setup({ acceptStream: async (input) => { accepted.push(input.messageId); } });
+  await verified.request({ type: 'stream.online' });
+  await verified.request({ type: 'stream.online' });
+  assert.deepEqual(accepted, ['message-1', 'message-1']);
 });

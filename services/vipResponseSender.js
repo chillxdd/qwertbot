@@ -5,7 +5,7 @@ const delivery = require('./reliability/delivery');
 const { createRateGate } = require('./reliability/rateGate');
 const { isVipResponseCommand } = require('./vipResponses');
 
-const OUTCOMES = new Set(['success', 'alreadyTemporary', 'alreadyPermanent', 'failed', 'review', 'refundPending']);
+const OUTCOMES = new Set(['success', 'alreadyTemporary', 'alreadyPermanent', 'alreadySession', 'failed', 'review', 'refundPending']);
 const normalizeChannel = (value) => String(value || '').trim().replace(/^#/, '').toLowerCase();
 
 function notSent(message, extra = {}) {
