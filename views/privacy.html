@@ -28,7 +28,7 @@
 <main>
   <article class="card">
     <h1>SqwertArmyBot Privacy Policy</h1>
-    <div class="meta">Last updated: September 23, 2026</div>
+    <div class="meta">Last updated: December 9, 2026</div>
 
     <p>This Privacy Policy explains how <strong>SqwertArmyBot</strong>, a livestream chat automation bot used for GeneralQwert's Twitch and YouTube streams, accesses, uses, stores, and shares information. Features differ by platform: YouTube API data is used for the YouTube chat integration, while Twitch data may also be used by the AI-assisted features described below.</p>
 
@@ -79,6 +79,12 @@
     </ul>
     <p>The <code>!optout</code> / <code>!optin</code> choice applies specifically to Viewer Profile learning and use. Public Twitch chat may still be processed by other enabled stream features, such as recaps or current-stream memory, because those features operate independently of Viewer Profiles.</p>
 
+    <h2>4a. Twitch–Discord account links and Booster VIP</h2>
+    <p>Viewers can connect Twitch and Discord through the <a href="/link-accounts">account-linking page</a> and confirm the account pair. Authorized moderators can also record a link after verifying account ownership. The application stores the linked platform user IDs and names, the link source, timestamps, and a revision identifier. It uses the link to match Discord server-boost eligibility to Twitch VIP access.</p>
+    <p>Booster VIP synchronization may store the configured Discord server ID, member and boost status, check timestamps, VIP benefit status, removal-grace deadlines, automation pause preferences, and operational errors. Account verification and Booster eligibility checks do not use Gemini.</p>
+    <p>Viewer OAuth tokens returned by Twitch and Discord are used transiently to verify identity and discarded after the connection callback. They are not saved in account-link or verification-session records. Identity verification expires after 15 minutes, browser verification sessions expire after 30 minutes, and pending connection attempts expire after 10 minutes.</p>
+    <p>Unlinking retires the saved account match and starts cleanup of its Booster VIP benefit according to the configured removal grace. Other active VIP benefits remain. Active and retired link records, including their platform IDs, names, timestamps, and revision identifiers, are retained for entitlement cleanup and audit. There is currently no automatic deletion schedule for these saved link records. Signing out of the linking page clears the browser verification session and does not unlink a saved account match.</p>
+
     <h2>5. Storage and retention</h2>
     <ul>
       <li>Google OAuth access and refresh tokens are encrypted by the application before being stored in the application's MongoDB database.</li>
@@ -95,6 +101,7 @@
     <p>SqwertArmyBot does not sell personal information or platform user data. Information is disclosed only as necessary to operate the service:</p>
     <ul>
       <li>To Twitch when connecting to Twitch services and sending bot messages.</li>
+      <li>To Discord when verifying a viewer's connected account and checking server membership or server-boost eligibility for Booster VIP.</li>
       <li>To Google/YouTube when making authorized YouTube API requests and sending YouTube live-chat messages.</li>
       <li>To Google Gemini when an enabled Twitch AI-assisted feature needs selected Twitch chat, stream context, or event information for processing.</li>
       <li>To infrastructure providers used to run the application, including Render for application hosting and MongoDB for application data storage, to the extent technically necessary to provide the service.</li>
@@ -108,6 +115,7 @@
     <h2>8. Your choices and deletion</h2>
     <p>Twitch viewers can use <code>!optout</code> and <code>!optin</code> in GeneralQwert's Twitch chat to control Viewer Profile learning and use as described in Section 4. Privacy or deletion questions can also be directed to the SqwertArmyBot operator.</p>
     <p>The bot operator can disconnect YouTube OAuth from SqwertArmyBot's YouTube OAuth Management page. Disconnecting removes the stored YouTube OAuth credential record from the application database. Access can also be revoked from the connected Google account's third-party access/security settings.</p>
+    <p>To unlink Twitch and Discord, open the <a href="/link-accounts">account-linking page</a>, connect an account belonging to the saved link, and choose Unlink. Unlinking and signing out have the different effects described in Section 4a. Contact the operator for questions about retained link or Booster VIP records.</p>
     <p>For privacy or deletion questions, contact the SqwertArmyBot operator using the support contact shown on the Google OAuth consent screen or through the <a href="https://www.youtube.com/@SqwertArmyBot" rel="noopener noreferrer">SqwertArmyBot YouTube channel</a>.</p>
 
     <h2>9. Children's privacy</h2>

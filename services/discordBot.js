@@ -114,6 +114,9 @@ function createDiscordBotService({
   let globalBlockKind = '';
 
   let desiredPresence = false;
+  let memberTracking = false;
+  const guildListeners = new Set();
+  const gatewayWanted = () => desiredPresence || memberTracking;
   let ws = null;
   let gatewayState = botToken ? 'OFFLINE' : 'DISABLED';
   let lastGatewayError = '';
@@ -291,7 +294,9 @@ function createDiscordBotService({
   function identify() {
     sendGateway({ op: 2, d: {
       token: botToken,
-      intents: 0,
+      // GUILDS + GUILD_MEMBERS are requested only when Booster VIP is enabled.
+      // The Members intent must also be enabled in Discord's Developer Portal.
+      intents: memberTracking ? 3 : 0,
       properties: { os: process.platform || 'linux', browser: 'SqwertArmyBot', device: 'SqwertArmyBot' },
       presence: gatewayPresencePayload()
     } });
@@ -300,7 +305,7 @@ function createDiscordBotService({
     sendGateway({ op: 6, d: { token: botToken, session_id: sessionId, seq: sequence } });
   }
   function scheduleReconnect({ preserveSession = true } = {}) {
-    if (!desiredPresence || !botToken || reconnectTimer) return;
+    if (!gatewayWanted() || !botToken || reconnectTimer) return;
     if (!preserveSession) { sessionId = ''; resumeGatewayUrl = ''; sequence = null; }
     // Keep IDENTIFY churn safely below Discord's 1000/day ceiling if the
     // connection repeatedly fails before a resumable session exists.
@@ -311,10 +316,10 @@ function createDiscordBotService({
     reconnectTimer = setTimeout(() => { reconnectTimer = null; connectGateway(); }, delay);
   }
   function connectGateway() {
-    if (!desiredPresence || !botToken || ws) return;
+    if (!gatewayWanted() || !botToken || ws) return;
     if (typeof WebSocketImpl !== 'function') {
       gatewayState = 'UNAVAILABLE';
-      lastGatewayError = 'This Node runtime does not provide a WebSocket client for Discord presence.';
+      lastGatewayError = 'This Node runtime does not provide a WebSocket client for Discord presence and member events. Use a runtime with native WebSocket support; fallback member checks can still run.';
       return;
     }
     clearReconnectTimer();
@@ -331,8 +336,9 @@ function createDiscordBotService({
       return;
     }
     ws = socket;
-    socket.addEventListener('open', () => { gatewayState = 'HANDSHAKING'; lastGatewayError = ''; });
+    socket.addEventListener('open', () => { if (ws === socket) { gatewayState = 'HANDSHAKING'; lastGatewayError = ''; } });
     socket.addEventListener('message', (event) => {
+      if (ws !== socket) return;
       let packet;
       try { packet = JSON.parse(String(event.data || '')); } catch (_) { return; }
       if (packet.s != null) sequence = packet.s;
@@ -359,26 +365,36 @@ function createDiscordBotService({
         gatewayState = 'ONLINE'; reconnectAttempt = 0; lastReadyAt = new Date(now()).toISOString(); lastGatewayError = '';
         sendGateway({ op: 3, d: gatewayPresencePayload() });
         console.log(`[Discord Bot] Gateway READY${botUser?.username ? ` as ${botUser.username}` : ''}; presence ${presenceConfig.status}.`);
+        dispatchGuildEvent('READY', {});
         return;
       }
       if (packet.op === 0 && packet.t === 'RESUMED') {
         gatewayState = 'ONLINE'; reconnectAttempt = 0; lastReadyAt = new Date(now()).toISOString(); lastGatewayError = '';
         sendGateway({ op: 3, d: gatewayPresencePayload() });
         console.log(`[Discord Bot] Gateway session resumed; presence ${presenceConfig.status}.`);
+        dispatchGuildEvent('RESUMED', {});
+      }
+      if (packet.op === 0 && ['GUILD_MEMBER_ADD', 'GUILD_MEMBER_UPDATE', 'GUILD_MEMBER_REMOVE',
+        'GUILD_CREATE', 'GUILD_DELETE', 'GUILD_ROLE_CREATE', 'GUILD_ROLE_UPDATE', 'GUILD_ROLE_DELETE'].includes(packet.t)) {
+        dispatchGuildEvent(packet.t, packet.d);
       }
     });
     socket.addEventListener('error', (event) => {
+      if (ws !== socket) return;
       lastGatewayError = String(event?.message || 'Discord Gateway WebSocket error.');
     });
     socket.addEventListener('close', (event) => {
-      if (ws === socket) ws = null;
+      if (ws !== socket) return;
+      ws = null;
       clearHeartbeatTimers(); heartbeatAcked = true;
       lastDisconnectAt = new Date(now()).toISOString(); lastCloseCode = Number(event.code || 0) || null;
       const reason = String(event.reason || '').trim();
-      if (!desiredPresence) { gatewayState = botToken ? 'OFFLINE' : 'DISABLED'; return; }
+      if (!gatewayWanted()) { gatewayState = botToken ? 'OFFLINE' : 'DISABLED'; return; }
       if (FATAL_GATEWAY_CLOSE_CODES.has(Number(event.code))) {
         gatewayState = 'ERROR';
-        lastGatewayError = `Discord Gateway closed with ${event.code}${reason ? `: ${reason}` : ''}.`;
+        lastGatewayError = Number(event.code) === 4014 && memberTracking
+          ? 'Discord rejected member tracking. Enable Server Members Intent on the application Bot page, then retry Booster VIP sync.'
+          : `Discord Gateway closed with ${event.code}${reason ? `: ${reason}` : ''}.`;
         console.error(`[Discord Bot] ${lastGatewayError}`);
         return;
       }
@@ -386,6 +402,36 @@ function createDiscordBotService({
       lastGatewayError = reason ? `Gateway disconnected: ${reason}` : `Gateway disconnected (code ${event.code || 'unknown'}).`;
       scheduleReconnect({ preserveSession: Boolean(sessionId) });
     });
+  }
+
+  function dispatchGuildEvent(type, data) {
+    if (!memberTracking) return;
+    for (const listener of guildListeners) {
+      try { Promise.resolve(listener({ type, data, receivedAt: new Date(now()) })).catch(() => {}); }
+      catch (_) { /* The membership reconciliation loop recovers missed hints. */ }
+    }
+  }
+  function onGuildEvent(listener) {
+    if (typeof listener !== 'function') throw new Error('A Discord event listener is required.');
+    guildListeners.add(listener);
+    return () => guildListeners.delete(listener);
+  }
+  function closeGateway(reason) {
+    clearReconnectTimer(); clearHeartbeatTimers();
+    const socket = ws; ws = null;
+    if (socket) { try { socket.close(1000, reason); } catch (_) {} }
+    sessionId = ''; resumeGatewayUrl = ''; sequence = null;
+    gatewayState = botToken ? 'OFFLINE' : 'DISABLED';
+  }
+  function setMemberTracking(enabled, { retry = false } = {}) {
+    if (typeof enabled !== 'boolean') throw new Error('Discord member tracking must be enabled or disabled.');
+    if (memberTracking === enabled && !retry) return memberTracking;
+    memberTracking = enabled;
+    // Intents cannot be changed by RESUME. Identify a new session explicitly.
+    closeGateway('Discord member tracking changed');
+    reconnectAttempt = 0;
+    if (gatewayWanted()) connectGateway();
+    return memberTracking;
   }
 
   function setPresenceConfig(input = {}) {
@@ -415,17 +461,15 @@ function createDiscordBotService({
     return true;
   }
   function stopPresence() {
-    desiredPresence = false; clearReconnectTimer(); clearHeartbeatTimers();
-    const socket = ws; ws = null;
-    if (socket) { try { socket.close(1000, 'QwertBot stopping'); } catch (_) {} }
-    gatewayState = botToken ? 'OFFLINE' : 'DISABLED';
+    desiredPresence = false;
+    if (!memberTracking) closeGateway('QwertBot presence stopped');
   }
   function status() {
     return {
       tokenConfigured: Boolean(botToken),
       defaultChannelIdConfigured: Boolean(configuredDefaultChannelId),
       defaultChannelId: configuredDefaultChannelId,
-      gatewayState, presenceDesired: desiredPresence,
+      gatewayState, presenceDesired: desiredPresence, memberTracking,
       online: gatewayState === 'ONLINE',
       botUser,
       lastReadyAt, lastDisconnectAt, lastCloseCode, lastError: lastGatewayError,
@@ -437,7 +481,16 @@ function createDiscordBotService({
     channelQueues.clear(); channelBlockedUntil.clear(); bucketBlockedUntil.clear(); globalBlockedUntil = 0; globalBlockKind = '';
   }
 
-  return { postMessage, startPresence, stopPresence, setPresenceConfig, status, cleanChannelId, resetRateLimitStateForTests };
+  function getRestRetryAfter() { return Math.max(0, globalBlockedUntil - now()); }
+  function noteExternalRateLimit({ retryAfterMs, global = false } = {}) {
+    if (global && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+      globalBlockedUntil = Math.max(globalBlockedUntil, now() + retryAfterMs);
+      globalBlockKind = 'global';
+    }
+  }
+
+  return { postMessage, startPresence, stopPresence, setPresenceConfig, setMemberTracking, onGuildEvent,
+    status, cleanChannelId, resetRateLimitStateForTests, getRestRetryAfter, noteExternalRateLimit };
 }
 
 module.exports = { createDiscordBotService, cleanChannelId, publicDiagnostics, readDiagnostics, DEFAULT_MAX_429_RETRIES, DEFAULT_MAX_TOTAL_WAIT_MS };

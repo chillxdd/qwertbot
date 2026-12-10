@@ -18,6 +18,10 @@ const { createYouTubeManager } = require('./services/youtubeManager');
 const { createTemporaryVipManager } = require('./services/temporaryVips');
 const { createTwitchVipApi } = require('./services/twitchVipApi');
 const { createVipResponseSender } = require('./services/vipResponseSender');
+const { createBoosterResponseSender } = require('./services/boosterResponseSender');
+const { createViewerLinkService } = require('./services/viewerLinks');
+const { createDiscordMemberApi } = require('./services/discordMembers');
+const { createDiscordBoosterVipManager } = require('./services/discordBoosterVips');
 const { getStoredBroadcasterAuth } = require('./services/twitchBroadcasterAuth');
 const { configureSharedRateGate, cancelAllGeminiRequests, getGeminiClientStatus, HARD_MAX_REQUESTS_PER_MINUTE } = require('./services/geminiClient');
 const { stopTemporaryPinTimer } = require('./services/twitchChat');
@@ -66,6 +70,8 @@ const { registerReliabilityRoutes } = require('./routes/reliability');
 const { registerYouTubeAuthRoutes } = require('./routes/youtubeAuth');
 const { registerYouTubeRoutes } = require('./routes/youtube');
 const { registerVipRoutes } = require('./routes/vips');
+const { registerBoosterVipRoutes } = require('./routes/boosterVips');
+const { registerViewerLinkRoutes } = require('./routes/viewerLinks');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -131,6 +137,8 @@ let clipCommandManager = null;
 let botPersonalityManager = null;
 let twitchMessageHandler = null;
 let youtubeManager = null;
+let boosterManager = null;
+let viewerLinkService = null;
 
 // VIPs and Channel Points are broadcaster actions, never bot-account actions.
 // Reject an old stored grant if the configured channel has since changed.
@@ -144,12 +152,15 @@ const vipResponseSender = channelName ? createVipResponseSender({
   getBroadcasterId: getVipBroadcasterId,
   sendMessage: (channel, message) => chatClientProxy.say(channel, message)
 }) : null;
+const vipApi = channelName ? createTwitchVipApi({ getBroadcasterId: getVipBroadcasterId }) : null;
 const vipManager = channelName ? createTemporaryVipManager({
   channelName,
   getBroadcasterId: getVipBroadcasterId,
-  api: createTwitchVipApi({ getBroadcasterId: getVipBroadcasterId }),
+  api: vipApi,
   sendResponseNotice: vipResponseSender.sendResponseNotice,
-  getResponseNoticeStatus: vipResponseSender.getResponseNoticeStatus
+  getResponseNoticeStatus: vipResponseSender.getResponseNoticeStatus,
+  canRemoveBoosterVip: (request) => boosterManager ? boosterManager.canRemove(request) : false,
+  canGrantBoosterVip: (request) => boosterManager ? boosterManager.canGrant(request) : false
 }) : null;
 
 const twitchConnection = createTwitchConnectionController({
@@ -293,6 +304,23 @@ chatTimerManager = createChatTimerManager({
 });
 
 discordBotService = createDiscordBotService();
+if (channelName) {
+  // Use configured trusted origins, never an incoming Host header, for OAuth.
+  let publicBaseUrl = String(process.env.PUBLIC_BASE_URL || '').trim();
+  if (!publicBaseUrl) {
+    try { publicBaseUrl = new URL(TWITCH_REDIRECT_URI).origin; } catch (_) { /* The UI shows configuration is needed. */ }
+  }
+  viewerLinkService = createViewerLinkService({ channelName, publicBaseUrl,
+    onLinkChanged: () => boosterManager?.poke({ full: true }) });
+  const boosterResponseSender = createBoosterResponseSender({ channelName, getBroadcasterId: getVipBroadcasterId,
+    sendMessage: (channel, message) => chatClientProxy.say(channel, message) });
+  boosterManager = createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks: viewerLinkService,
+    discordApi: createDiscordMemberApi({ getExternalRetryAfter: discordBotService.getRestRetryAfter,
+      onRateLimit: discordBotService.noteExternalRateLimit }), discordBot: discordBotService,
+    twitchApi: vipApi, getBroadcasterId: getVipBroadcasterId,
+    sendResponseNotice: boosterResponseSender.sendResponseNotice,
+    getResponseNoticeStatus: boosterResponseSender.getResponseNoticeStatus });
+}
 discordPresenceManager = createDiscordPresenceManager({
   channelName,
   discordBot: discordBotService,
@@ -493,6 +521,19 @@ registerVipRoutes(app, {
   getVipManager: () => vipManager
 });
 
+registerBoosterVipRoutes(app, {
+  requireModSession,
+  getDatabaseConnected: () => isDatabaseConnected(),
+  getBoosterManager: () => boosterManager,
+  publicOrigin: viewerLinkService?.publicOrigin || ''
+});
+if (viewerLinkService) registerViewerLinkRoutes(app, {
+  service: viewerLinkService,
+  getDatabaseConnected: () => isDatabaseConnected(),
+  canMutate: () => runtime?.canServeControls() === true,
+  viewsDir: path.join(__dirname, 'views')
+});
+
 registerChatRoutes(app, {
   requireModSession,
   channelName,
@@ -551,6 +592,7 @@ async function activateBot() {
   try { await discordPresenceManager?.initialize?.(); }
   catch (err) { console.warn('[Discord Bot] Could not load saved presence settings; using defaults:', err?.message || err); }
   discordBotService?.startPresence?.();
+  await boosterManager?.start();
   await botPersonalityManager.initialize();
   await initializeYouTubeFailOpen('initialization');
   recapManager = createRecapManager({
@@ -643,18 +685,21 @@ runtime = createRuntime({ key: `bot:${channelName}:${botUsername}`, connect: con
     await initializeStore();
     await initializeDatabaseModels();
     await ensureViewerProfileIndexes();
+    await viewerLinkService?.initialize();
   },
   activate: activateBot,
   maintenance: maintainBot,
   quiesce: () => {
     twitchConnection.quiesce(); clearInterval(retentionTimer);
+    boosterManager?.quiesce();
     vipManager?.quiesce();
     recapManager?.quiesce(); chatTimerManager?.quiesce(); persistentPinManager?.quiesce();
     void youtubeManager?.quiesce?.();
     eventSubInbox?.quiesce(); discordBotService?.stopPresence?.(); stopTemporaryPinTimer(); cancelAllGeminiRequests();
+    discordBotService?.setMemberTracking?.(false);
   },
   flush: async ({ persist }) => {
-    const work = [eventSubInbox?.stop(), youtubeManager?.shutdown?.(), vipManager?.stop()];
+    const work = [eventSubInbox?.stop(), youtubeManager?.shutdown?.(), vipManager?.stop(), boosterManager?.stop()];
     if (persist) { work.push(recapManager?.shutdown({ persist: true }), chatTimerManager?.shutdown()); }
     const results = await Promise.allSettled(work);
     for (const result of results) if (result.status === 'rejected') console.error('[Shutdown] Durable flush failed:', result.reason?.message);

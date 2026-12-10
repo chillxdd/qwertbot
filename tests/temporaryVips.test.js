@@ -92,6 +92,8 @@ async function fixture(options = {}) {
   const operationContext = { async assertOperation() {}, runOperation: (fn) => fn(), detached: (fn) => fn() };
   const managerOptions = { channelName: 'test', getBroadcasterId: async () => '99', api, store,
     now: () => clock.value, withLock, operationContext, logger: { warn() {} },
+    canGrantBoosterVip: async (input) => faults.canGrantBoosterVip ? faults.canGrantBoosterVip(input) : true,
+    canRemoveBoosterVip: async (input) => faults.canRemoveBoosterVip ? faults.canRemoveBoosterVip(input) : true,
     sendResponseNotice: async (notice) => {
       const safe = { ...notice }; delete safe.beforeSend;
       calls.push(['sendResponseNotice', clone(safe)]);
@@ -132,6 +134,12 @@ async function streamFixture(options = {}) {
   const f = await fixture({ ...options, duration: { vipType: 'stream_session', durationAmount: null, durationUnit: null, durationSeconds: null } });
   f.live();
   return f;
+}
+async function syncBooster(f, eligible = true, overrides = {}) {
+  if (!Object.hasOwn(overrides, 'observedAt')) f.clock.value += 1;
+  return f.manager.syncBoosterEntitlement({ sourceId: '100000000000000001:link-a:1', guildId: '100000000000000001',
+    discordUserId: '200000000000000001', twitchUserId: '11', username: 'viewer11', displayName: 'Viewer11',
+    eligible, observedAt: new Date(f.clock.value), removalGraceMinutes: 0, ...overrides });
 }
 async function legacyConfirmedChange(f, { id = 'redeem2', mode = 'extend', phase = 'confirmed' } = {}) {
   const previous = await f.store.get('grant', '11');
@@ -1742,4 +1750,400 @@ test('old refunded quota holds remain visible and Verify releases only after con
   assert.equal(+(await f.store.get('redemption', 'redeem1')).completedAt, completedAt);
   assert.equal(mutationCount(f), mutations);
   assert.equal((await f.manager.getState()).rewards[0].sessionReserved, 0);
+});
+
+test('a verified Booster creates one owned badge and durable deduplicated lifecycle transitions', async () => {
+  const f = await fixture();
+  const source = await syncBooster(f);
+  assert.equal(source.state, 'active');
+  assert.equal(source.ownsVip, true);
+  assert.equal((await f.store.get('grant', '11')).vipType, 'booster');
+  assert.equal(f.count('updateRedemption'), 0);
+  await syncBooster(f);
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.count('addVip'), 1);
+  let transitions = await f.manager.getBoosterTransitions();
+  assert.equal(transitions.length, 1);
+  assert.equal(transitions[0].type, 'granted');
+  assert.equal(transitions[0].twitchUserId, '11');
+  assert.equal(transitions[0].broadcasterId, '99');
+  await f.manager.ackBoosterTransition(transitions[0].id);
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.manager.getBoosterTransitions()).length, 0);
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), false);
+  transitions = await f.manager.getBoosterTransitions();
+  assert.equal(transitions.length, 1);
+  assert.equal(transitions[0].type, 'removed');
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('Booster removal grace is frozen across repeated negatives and restart', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  const stopped = await syncBooster(f, false, { removalGraceMinutes: 2 });
+  const deadline = +stopped.removalAt;
+  f.clock.value += 30000;
+  const repeat = await syncBooster(f, false, { removalGraceMinutes: 60 });
+  assert.equal(+repeat.removalAt, deadline);
+  f.clock.value = deadline - 1;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  f.clock.value = deadline;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('Temporary VIP expiry preserves Booster VIP and keeps the original expiry history', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  await syncBooster(f);
+  assert.equal((await f.manager.getState()).vips[0].activeSources.length, 2);
+  f.clock.value = expiry + 1;
+  await f.manager.runMaintenance({ scan: false });
+  const grant = await f.store.get('grant', '11');
+  assert.equal(+grant.expiresAt, expiry);
+  assert.equal(grant.baseEntitlementEnded, true);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  assert.equal((await f.manager.getState()).vips[0].vipType, 'booster');
+  const queued = f.event('queued');
+  await f.manager.acceptRedemption(queued);
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), false);
+  assert.equal((await f.manager.handleRedemption(queued)).failureReason, 'alreadyBooster');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('stopping Booster VIP does not shorten a still-valid Temporary VIP', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  const expiry = +(await f.store.get('grant', '11')).expiresAt;
+  await syncBooster(f);
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(+(await f.store.get('grant', '11')).expiresAt, expiry);
+  assert.equal((await f.manager.getState()).vips[0].activeSources[0].type, 'temporary');
+  f.clock.value = expiry + 1;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('session end preserves an active Booster without reopening the successful-grant quota', async () => {
+  const f = await streamFixture();
+  await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
+  await f.manager.handleRedemption(f.event());
+  const sessionId = (await f.store.get('grant', '11')).sessionId;
+  await syncBooster(f);
+  f.clock.value += 60000;
+  f.offline();
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.manager.getState()).vips[0].vipType, 'booster');
+  assert.equal((await f.store.get('session_quota', `${sessionId}:reward1`)).entries[0].status, 'successful');
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), false);
+  assert.equal((await f.store.get('session_quota', `${sessionId}:reward1`)).entries[0].status, 'successful');
+});
+
+test('Permanent and preexisting untracked VIPs survive Booster loss without takeover', async () => {
+  for (const kind of ['permanent', 'external']) {
+    const f = await fixture();
+    if (kind === 'permanent') await f.manager.grant({ username: 'viewer11', vipType: 'permanent' });
+    else f.vips.set('11', f.user('11'));
+    const started = await syncBooster(f);
+    assert.equal(started.state, kind === 'permanent' ? 'covered' : 'protected');
+    await syncBooster(f, false);
+    f.clock.value += 365 * 86400000;
+    await f.restart().runMaintenance({ scan: false });
+    assert.equal(f.vips.has('11'), true);
+    assert.equal(f.count('removeVip'), 0);
+    if (kind === 'external') assert.equal(await f.store.get('grant', '11'), null);
+  }
+});
+
+test('retiring one linked source preserves another and cannot be revived by delayed positives', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  const second = { sourceId: '100000000000000001:link-b:2', discordUserId: '200000000000000002' };
+  await syncBooster(f, true, second);
+  const old = await syncBooster(f, false, { reason: 'account_unlinked' });
+  assert.equal(old.retired, true);
+  assert.equal(f.vips.has('11'), true);
+  await syncBooster(f, true);
+  assert.equal((await f.store.get('booster_source', old.sourceId)).eligible, false);
+  await syncBooster(f, false, { ...second, reason: 'configuration_changed' });
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('stale observations cannot end a newer Booster entitlement or change its account identity', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  const oldTime = f.clock.value;
+  f.clock.value += 1000;
+  await syncBooster(f);
+  await syncBooster(f, false, { observedAt: new Date(oldTime) });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.manager.getBoosterEntitlements())[0].eligible, true);
+  await assert.rejects(syncBooster(f, true, { twitchUserId: '12' }), /identity/);
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('manual removal pauses Booster regrant until an explicit resume', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  f.faults.canRemoveBoosterVip = () => false;
+  await f.manager.revoke('11');
+  assert.equal(f.vips.has('11'), false);
+  await syncBooster(f);
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.manager.getBoosterEntitlements())[0].paused, true);
+  assert.equal(f.count('addVip'), 1);
+  await f.manager.setBoosterPaused('11', false);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('addVip'), 2);
+});
+
+test('fresh grant and removal authorization failures preserve ownership and defer mutation', async () => {
+  const f = await fixture();
+  f.faults.canGrantBoosterVip = () => false;
+  assert.equal((await syncBooster(f)).state, 'pending');
+  assert.equal(f.count('addVip'), 0);
+  f.clock.value += 60000;
+  delete f.faults.canGrantBoosterVip;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  f.faults.canRemoveBoosterVip = () => { throw new Error('Discord unreachable'); };
+  assert.equal((await syncBooster(f, false)).state, 'unknown');
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  delete f.faults.canRemoveBoosterVip;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('a failed automatic removal cannot remove a resumed Booster on retry', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  f.faults.removeVip = () => { throw apiError('Rate limited', 429, { retryAfterMs: 60000 }); };
+  await syncBooster(f, false);
+  assert.equal((await f.store.get('grant', '11')).status, 'revoke_pending');
+  assert.equal((await f.store.get('grant', '11')).removalOutcomeUncertain, false);
+  await syncBooster(f);
+  delete f.faults.removeVip;
+  f.clock.value += 60000;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.store.get('grant', '11')).status, 'active');
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('uncertain removal plus resumed boosting holds without another Delete and can recover absence', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  f.faults.removeVip = () => { throw apiError('Removal acknowledgement lost', 502, { deliveryState: 'UNKNOWN' }); };
+  await syncBooster(f, false);
+  await syncBooster(f);
+  delete f.faults.removeVip;
+  f.clock.value += 30000;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.count('removeVip'), 1);
+  assert.equal((await f.store.get('grant', '11')).status, 'revoke_pending');
+  assert.equal((await f.manager.getBoosterEntitlements())[0].state, 'removal_pending');
+  f.vips.delete('11');
+  f.clock.value += 30000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('addVip'), 2);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('a callback hold created before local sources exist eventually finishes cleanup', async () => {
+  const f = await fixture({ duration: oneMinute() });
+  await f.manager.handleRedemption(f.event());
+  f.faults.canRemoveBoosterVip = () => false;
+  f.clock.value += 61000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.store.get('grant', '11')).retainedByBoosters, true);
+  assert.equal((await f.manager.getBoosterEntitlements()).length, 0);
+  delete f.faults.canRemoveBoosterVip;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.count('removeVip'), 1);
+});
+
+test('Booster VIP slot failure waits and retries without taking another badge', async () => {
+  const f = await fixture();
+  f.vips.set('12', f.user('12'));
+  f.faults.addVip = () => { throw apiError('No available VIP slots', 409); };
+  assert.equal((await syncBooster(f)).state, 'waiting_slot');
+  assert.equal(f.count('removeVip'), 0);
+  await syncBooster(f);
+  assert.equal(f.count('addVip'), 1);
+  delete f.faults.addVip;
+  f.clock.value += 120000;
+  await f.restart().runMaintenance({ scan: false });
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.vips.has('12'), true);
+  assert.equal(f.count('addVip'), 2);
+  assert.equal(f.count('removeVip'), 0);
+});
+
+test('unknown Booster Add never takes ownership or removes the badge on loss of eligibility', async () => {
+  const f = await fixture();
+  f.faults.addVip = (userId) => { f.vips.set(userId, f.user(userId)); throw apiError('Lost result', 502, { deliveryState: 'UNKNOWN' }); };
+  const source = await syncBooster(f);
+  assert.equal(source.state, 'unknown');
+  assert.equal(await f.store.get('grant', '11'), null);
+  const receipt = await f.store.get('redemption', source.operationId);
+  assert.equal(receipt.source, 'booster');
+  assert.doesNotMatch(receipt.lastError, /refund/i);
+  await syncBooster(f, false, { reason: 'account_unlinked' });
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  const checked = await f.manager.verifyRedemption(source.operationId);
+  assert.equal(checked.operation.canConfirm, false);
+  await f.manager.rejectRedemption(source.operationId);
+  assert.equal(f.count('updateRedemption'), 0);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.manager.getBoosterEntitlements())[0].paused, true);
+});
+
+test('an authorized Booster confirmation establishes ownership without point settlement', async () => {
+  const f = await fixture();
+  f.faults.addVip = (userId) => { f.vips.set(userId, f.user(userId)); throw apiError('Lost result', 502, { deliveryState: 'UNKNOWN' }); };
+  const source = await syncBooster(f);
+  delete f.faults.addVip;
+  const checked = await f.manager.verifyRedemption(source.operationId);
+  assert.equal(checked.operation.canConfirm, true);
+  const confirmation = { confirmed: true, verificationId: checked.operation.recovery.verificationId };
+  const result = await f.manager.confirmRedemption(source.operationId, confirmation);
+  assert.equal(result.operation.status, 'done');
+  assert.equal((await f.store.get('grant', '11')).vipType, 'booster');
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.manager.getBoosterTransitions()).filter((row) => row.type === 'granted').length, 1);
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), false);
+  assert.equal(f.count('updateRedemption'), 0);
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('unlink between Booster verification and confirmation prevents adoption', async () => {
+  const f = await fixture();
+  f.faults.addVip = (userId) => { f.vips.set(userId, f.user(userId)); throw apiError('Lost result', 502, { deliveryState: 'UNKNOWN' }); };
+  const source = await syncBooster(f);
+  const checked = await f.manager.verifyRedemption(source.operationId);
+  f.faults.canGrantBoosterVip = () => false;
+  await assert.rejects(f.manager.confirmRedemption(source.operationId, { confirmed: true, verificationId: checked.operation.recovery.verificationId }), /account link/);
+  assert.equal(await f.store.get('grant', '11'), null);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+});
+
+test('Booster intent persisted before receipt creation survives a restart', async () => {
+  const f = await fixture();
+  const insert = f.store.insert;
+  let once = true;
+  f.store.insert = async (kind, id, value) => {
+    if (once && kind === 'redemption' && value.source === 'booster') { once = false; throw new Error('Receipt unavailable'); }
+    return insert.call(f.store, kind, id, value);
+  };
+  await assert.rejects(syncBooster(f), /Receipt/);
+  const pendingId = (await f.store.get('booster_control', '11')).pendingOperationId;
+  assert.ok(pendingId);
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', pendingId)).status, 'done');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.vips.has('11'), true);
+});
+
+test('a lost Booster confirmed checkpoint stays unowned and never replays Add', async () => {
+  const f = await fixture();
+  let once = true;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (once && stage === 'before' && kind === 'redemption' && patch.phase === 'confirmed') { once = false; throw new Error('Confirmation write lost'); }
+  };
+  await assert.rejects(syncBooster(f), /Confirmation/);
+  f.store.fault = null;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.manager.getBoosterEntitlements())[0].state, 'unknown');
+  assert.equal(await f.store.get('grant', '11'), null);
+  assert.equal(f.count('addVip'), 1);
+  await syncBooster(f, false);
+  assert.equal(f.count('removeVip'), 0);
+});
+
+test('a confirmed Booster grant resumes after a failed grant write and emits one transition', async () => {
+  const f = await fixture();
+  let once = true;
+  f.store.fault = (stage, kind, _id, patch) => {
+    if (once && stage === 'before' && kind === 'grant' && patch.vipType === 'booster') { once = false; throw new Error('Grant write lost'); }
+  };
+  await assert.rejects(syncBooster(f), /Grant write/);
+  f.store.fault = null;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.count('addVip'), 1);
+  assert.equal((await f.store.get('grant', '11')).managed, true);
+  assert.equal((await f.manager.getBoosterTransitions()).filter((row) => row.type === 'granted').length, 1);
+});
+
+test('redemption rollback removes only its own benefit while an active Booster keeps the badge', async () => {
+  const f = await fixture();
+  f.faults.updateRedemption = () => { throw apiError('Queue unavailable', 503, { deliveryState: 'UNKNOWN' }); };
+  await f.manager.handleRedemption(f.event());
+  await syncBooster(f);
+  delete f.faults.updateRedemption;
+  f.requests.get('redeem1').status = 'CANCELED';
+  f.clock.value += 30000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'refunded');
+  assert.equal(f.vips.has('11'), true);
+  assert.equal((await f.manager.getState()).vips[0].vipType, 'booster');
+  await syncBooster(f, false);
+  assert.equal(f.vips.has('11'), false);
+});
+
+test('making Booster VIP permanent survives all subsequent Booster removals', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  await f.manager.makePermanent('11');
+  await syncBooster(f, false, { reason: 'feature_disabled' });
+  assert.equal(f.vips.has('11'), true);
+  const grant = await f.store.get('grant', '11');
+  assert.equal(grant.vipType, 'permanent');
+  assert.equal(grant.retainedByBoosters, false);
+  assert.equal((await f.manager.getState()).vips[0].activeSources[0].type, 'permanent');
+});
+
+test('an unexpected outside removal pauses Booster restoration without overwriting a permanent benefit', async () => {
+  const f = await fixture();
+  await f.manager.grant({ username: 'viewer11', vipType: 'permanent' });
+  const before = await f.store.get('grant', '11');
+  await syncBooster(f);
+  f.vips.delete('11');
+  const current = await syncBooster(f);
+  assert.equal(current.paused, true);
+  assert.equal(current.state, 'paused');
+  assert.equal((await f.store.get('grant', '11')).vipType, 'permanent');
+  assert.equal((await f.store.get('grant', '11')).lastOperationId, before.lastOperationId);
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('fresh source revisions retire older mappings even at the same observation timestamp', async () => {
+  const f = await fixture();
+  await syncBooster(f);
+  const observedAt = new Date(f.clock.value);
+  const retired = await syncBooster(f, false, { observedAt, reason: 'guild_changed' });
+  assert.equal(retired.retired, true);
+  assert.equal(f.vips.has('11'), false);
+  await syncBooster(f, true, { sourceId: '100000000000000002:link-a:2', guildId: '100000000000000002' });
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('addVip'), 2);
 });

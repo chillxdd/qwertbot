@@ -15,10 +15,13 @@
     p{margin:0;color:#aeb7c4;line-height:1.55}
     .about{margin-top:12px}
     .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:26px}
+    .choice-column{display:flex;flex-direction:column;gap:10px}
     .choice{display:block;border:1px solid #354154;border-radius:14px;padding:22px;text-decoration:none;color:#eef2f7;background:#171e29;transition:transform .12s ease,border-color .12s ease}
     .choice:hover,.choice:focus-visible{transform:translateY(-2px);border-color:#6d7d96;outline:none}
     .choice strong{display:block;font-size:1.25rem;margin-bottom:6px}
     .choice span{color:#aeb7c4}
+    .account-link{display:block;padding:11px 14px;border:1px solid #425e83;border-radius:10px;color:#a9ccff;background:#172438;text-align:center;text-decoration:none;font-weight:650;line-height:1.35}
+    .account-link:hover,.account-link:focus-visible{background:#20334f;border-color:#8eb7ff;outline:2px solid transparent;outline-offset:3px}
     .privacy-note{margin-top:24px;padding:16px;border:1px solid #27303d;border-radius:12px;background:#0f141c;font-size:.95rem}
     .legal{display:flex;gap:18px;flex-wrap:wrap;margin-top:20px;padding-top:18px;border-top:1px solid #27303d}
     .legal a{color:#8eb7ff;text-decoration:none}
@@ -32,8 +35,8 @@
       <p>Livestream chat automation for GeneralQwert on Twitch and YouTube.</p>
       <p class="about">SqwertArmyBot provides platform-specific chat commands, scheduled timer messages, AI-assisted Twitch features, and stream automation for GeneralQwert.</p>
       <div class="choices">
-        <a class="choice" href="/ttvcommands"><strong>Twitch Commands</strong><span>Commands available in Qwert's Twitch chat.</span></a>
-        <a class="choice" href="/ytcommands"><strong>YouTube Commands</strong><span>Commands available in Qwert's YouTube live chat.</span></a>
+        <div class="choice-column"><a class="choice" href="/ttvcommands"><strong>Twitch Commands</strong><span>Commands available in Qwert's Twitch chat.</span></a><a class="account-link" href="/link-accounts">Link Twitch &amp; Discord</a></div>
+        <div class="choice-column"><a class="choice" href="/ytcommands"><strong>YouTube Commands</strong><span>Commands available in Qwert's YouTube live chat.</span></a></div>
       </div>
       <div class="privacy-note"><strong>Twitch AI features:</strong> Public Twitch chat and stream context may be processed by Google Gemini for recaps, tagged answers, temporary stream memory, Stream Lore, and Viewer Profile learning. Twitch viewers can use <code>!optout</code> and <code>!optin</code> to control Viewer Profile learning and use. YouTube live chat is not used for these AI features. See the Privacy Policy for details.</div>
       <nav class="legal" aria-label="Legal links">

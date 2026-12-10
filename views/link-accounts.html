@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0b0e13">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Link Twitch &amp; Discord · SqwertArmyBot</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0b0e13;color:#eef2f7;font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;padding:28px 18px}
+    main{width:min(880px,100%);margin:0 auto}.card{background:#121720;border:1px solid #27303d;border-radius:18px;padding:clamp(22px,4vw,36px)}
+    h1{font-size:clamp(1.8rem,5vw,2.5rem);line-height:1.15;margin:0 0 12px}h2{font-size:1.05rem;line-height:1.4;margin:0 0 12px}p{margin:8px 0;color:#b9c3cf}a{color:#a9ccff}
+    .back{display:inline-block;margin-bottom:18px;text-decoration:none}.intro{max-width:700px}.providers{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:24px}
+    .provider,.review,.saved{border:1px solid #354154;border-radius:12px;padding:20px;background:#171e29}.provider{display:flex;flex-direction:column;align-items:flex-start}.provider p{flex:1;overflow-wrap:anywhere;margin-bottom:16px}
+    .step{display:inline-grid;place-items:center;width:25px;height:25px;margin-right:8px;border-radius:50%;background:#293b58;color:#bdd7ff;font-size:.85rem}.state{font-size:.85rem;color:#9eafc6}.state.verified{color:#78dbb0}
+    button{font:inherit;font-weight:650;cursor:pointer;color:#eef2f7;background:#325985;border:1px solid #5982b2;border-radius:8px;padding:10px 15px;line-height:1.3}button:hover:not(:disabled){background:#416d9e}button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #a9ccff;outline-offset:3px}button:disabled{opacity:.45;cursor:default}
+    button.secondary{background:#1a2432;border-color:#3b4d65}button.danger{color:#ffc4bd;background:#42252a;border-color:#81505a}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px}
+    .review,.saved{margin-top:18px}.identity-pair{white-space:pre-line;overflow-wrap:anywhere;color:#eef2f7;font-weight:650;padding:12px 14px;margin:14px 0;background:#101720;border-radius:8px}.check{display:flex;align-items:flex-start;gap:9px;margin:16px 0;color:#d3dce7}.check input{margin:5px 0 0;flex-shrink:0;width:16px;height:16px}
+    .notice{padding:12px 14px;border-left:3px solid #d1ad63;background:#262117;border-radius:5px;color:#e4d4ae;margin-top:18px}.message{min-height:24px;margin-top:18px;overflow-wrap:anywhere;color:#97dfbd}.message.error{color:#ffb6af}.fine{font-size:.88rem;color:#97a5b8;line-height:1.55}
+    dl{display:grid;grid-template-columns:90px 1fr;gap:8px 12px;margin:15px 0}dt{color:#97a5b8}dd{margin:0;overflow-wrap:anywhere}.footer{display:flex;gap:18px;flex-wrap:wrap;margin-top:26px;padding-top:18px;border-top:1px solid #27303d;font-size:.9rem}.footer a{text-decoration:none}
+    [hidden]{display:none!important}@media(max-width:600px){.providers{grid-template-columns:1fr}.actions button{flex:1}.provider button{width:100%}.card{padding:22px 18px}}
+  </style>
+</head>
+<body>
+<main id="viewerLinkPage">
+  <a class="back" href="/">← SqwertArmyBot home</a>
+  <section class="card">
+    <h1>Link Twitch &amp; Discord</h1>
+    <p class="intro">Connect your accounts so SqwertArmyBot can match your Discord server boost to your Twitch account for Booster VIP. Sign in to both accounts, check the names, then confirm the link.</p>
+    <p class="fine">Linking accounts does not guarantee VIP. The channel’s Booster VIP settings and your current eligibility determine access.</p>
+    <div id="linkSetupNotice" class="notice" role="status" hidden></div>
+    <div class="providers">
+      <article class="provider"><h2><span class="step">1</span>Twitch</h2><div id="linkTwitchStatus" class="state">Checking connection...</div><p id="linkTwitchAccount">Sign in to the Twitch account you use to watch Qwert.</p><button id="linkTwitchConnect" type="button" disabled>Connect Twitch</button></article>
+      <article class="provider"><h2><span class="step">2</span>Discord</h2><div id="linkDiscordStatus" class="state">Checking connection...</div><p id="linkDiscordAccount">Sign in to the Discord account that boosts the server.</p><button id="linkDiscordConnect" type="button" disabled>Connect Discord</button></article>
+    </div>
+    <section class="review" aria-labelledby="linkReviewTitle">
+      <h2 id="linkReviewTitle"><span class="step">3</span>Review &amp; link</h2>
+      <p id="linkReviewHint">Connect both accounts to review the link. If either account is wrong, reconnect it before confirming.</p>
+      <div id="linkReviewAccounts" class="identity-pair" hidden></div>
+      <label id="linkConfirmCheckField" class="check" hidden><input id="linkConfirmCheck" type="checkbox"><span>I confirm that these are my Twitch and Discord accounts and want to link them.</span></label>
+      <button id="linkConfirmBtn" type="button" disabled>Confirm account link</button>
+      <p class="fine">Account verification lasts 15 minutes. Reconnect if it expires before you confirm.</p>
+    </section>
+    <section id="linkSavedSection" class="saved" aria-labelledby="linkSavedTitle" hidden>
+      <h2 id="linkSavedTitle">Your saved account link</h2>
+      <dl><dt>Twitch</dt><dd id="linkSavedTwitch"></dd><dt>Discord</dt><dd id="linkSavedDiscord"></dd><dt>Status</dt><dd id="linkSavedStatus"></dd></dl>
+      <p class="fine">Unlinking ends this account match. Booster VIP benefits end after the channel’s removal grace period; other VIP benefits remain.</p>
+      <button id="linkUnlinkBtn" class="danger" type="button" disabled>Unlink these accounts</button>
+    </section>
+    <div id="linkPageMessage" class="message" role="status" aria-live="polite"></div>
+    <div class="actions"><button id="linkRefreshBtn" class="secondary" type="button">Refresh status</button><button id="linkLogoutBtn" class="secondary" type="button" disabled>Sign out of this page</button></div>
+    <p class="fine">Signing out clears this browser’s verification session. It does not unlink your saved accounts. A retired link may be retained to finish VIP cleanup; see the Privacy Policy.</p>
+    <nav class="footer" aria-label="Legal and navigation links"><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a><a href="/ttvcommands">Twitch Commands</a></nav>
+  </section>
+</main>
+<script type="module" src="/webui/viewer-links.js"></script>
+</body>
+</html>

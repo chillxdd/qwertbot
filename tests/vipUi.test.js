@@ -23,6 +23,7 @@ async function until(predicate) {
 }
 
 async function fixture(t, supplied = {}) {
+  const { boosters: suppliedBoosters, ...suppliedVips } = supplied;
   const generatedButtons = [];
   class Element {
     constructor(id, attrs = {}) {
@@ -77,7 +78,13 @@ async function fixture(t, supplied = {}) {
   const $ = (id) => { assert(elements[id], `Expected HTML element ${id}`); return elements[id]; };
   const state = {
     authorization: { ready: true, authorized: true, stored: true, username: 'generalqwert', canManageRewards: true, canManageVips: true },
-    rewards: [], vips: [], redemptions: [], errors: [], updatedAt: new Date().toISOString(), ...supplied
+    rewards: [], vips: [], redemptions: [], errors: [], updatedAt: new Date().toISOString(), ...suppliedVips
+  };
+  const boosters = { success: true,
+    settings: { enabled: false, guildId: '', removalGraceMinutes: 5, syncIntervalMinutes: 10, responses: { enabled: false, granted: '{user} now has VIP while boosting the Discord server. Thank you for the support!', removed: "{user}'s Booster VIP has ended." } },
+    connection: { ready: false, botConnected: false, guildFound: false, memberIntent: 'unknown', guildName: '', error: '' },
+    linking: { ready: false, twitchReady: false, discordReady: false, publicUrl: '/link-accounts' },
+    members: [], unlinkedBoosters: [], lastSyncAt: null, lastError: '', ...(suppliedBoosters || {})
   };
   const calls = [];
   let response = { success: true, grant: { message: 'VIP action remains pending. Check the result.' } };
@@ -90,7 +97,7 @@ async function fixture(t, supplied = {}) {
       calls.push({ url, method: options.method, body: JSON.parse(options.body) });
       return new Response(JSON.stringify(response), { status: responseStatus });
     }
-    return new Response(JSON.stringify({ success: true, state: structuredClone(state) }));
+    return new Response(JSON.stringify(url === '/vips/boosters' ? structuredClone(boosters) : { success: true, state: structuredClone(state) }));
   };
   const { initVipsSection } = await uiModule;
   const ui = initVipsSection({ $, esc: escapeHtml, onOpenConnections() {} });
@@ -104,7 +111,8 @@ async function fixture(t, supplied = {}) {
     const button = action(name, id); assert(button, `Expected ${name} action for ${id}`);
     await $('vipPanel').emit('click', { target: button });
   };
-  return { $, ui, state, calls, action, clickAction, setResponse: (value, status = 200) => { response = value; responseStatus = status; } };
+  const openBoosters = async () => { await $('vipBoostersTab').emit('click'); await until(() => !$('vipBoosterSaveSettingsBtn').disabled && !$('vipBoosterSyncBtn').disabled); };
+  return { $, ui, state, boosters, calls, action, clickAction, openBoosters, setResponse: (value, status = 200) => { response = value; responseStatus = status; } };
 }
 
 test('VIP UI permanent rewards and recovery controls', async (t) => {
@@ -493,5 +501,91 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert(table.includes(reason)); assert.match(table, /Not verified yet/);
     assert(f.action('verify-redemption', 'held-refund')); assert(!f.action('reject-redemption', 'held-refund'));
     assert(!f.action('confirm-redemption', 'held-refund')); assert(!f.action('retry-redemption', 'held-refund'));
+  });
+
+  await t.test('Booster settings preserve drafts and blanks, validate tokens and intervals, and obey the shared preview mute', async (t) => {
+    const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES, enabled: false } } });
+    await f.openBoosters(); assert.equal(f.$('vipBoostersView').hidden, false);
+    assert.equal(f.$('vipBoosterResponsesEnabled').checked, false); assert.match(f.$('vipBoosterResponsePreview').textContent, /shared VIP response master/);
+    f.$('vipBoosterGuildId').value = '123456789012345678'; await f.$('vipBoosterGuildId').emit('input');
+    f.$('vipBoosterEnabled').checked = true; await f.$('vipBoosterEnabled').emit('change');
+    f.$('vipBoosterResponsesEnabled').checked = true; await f.$('vipBoosterResponsesEnabled').emit('change');
+    f.$('vipBoosterResponseGranted').value = '@{user} boosts {server} as {discord_user}.'; await f.$('vipBoosterResponseGranted').emit('input');
+    f.$('vipBoosterResponseRemoved').value = ''; await f.$('vipBoosterResponseRemoved').emit('input');
+    await f.ui.refresh();
+    assert.equal(f.$('vipBoosterGuildId').value, '123456789012345678'); assert.equal(f.$('vipBoosterResponseRemoved').value, '');
+    assert.equal(f.$('vipBoosterMasterNotice').hidden, false); assert.equal(f.calls.length, 0);
+    f.$('vipBoosterGuildId').value = '123'; await f.$('vipBoosterSettingsForm').emit('submit');
+    assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /16 to 22 digits/);
+    f.$('vipBoosterGuildId').value = '123456789012345678';
+    f.$('vipBoosterSyncInterval').value = '61'; await f.$('vipBoosterSettingsForm').emit('submit');
+    assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /1 to 60/);
+    f.$('vipBoosterSyncInterval').value = '10'; f.$('vipBoosterResponseGranted').value = '{reward}';
+    await f.$('vipBoosterSettingsForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /unsupported token/);
+    f.$('vipBoosterResponseGranted').value = '@{user} boosts {server} as {discord_user}.';
+    f.setResponse({ success: true, message: 'Booster settings saved.' });
+    await f.$('vipBoosterSettingsForm').emit('submit');
+    assert.deepEqual(f.calls[0], { url: '/vips/boosters/settings', method: 'PATCH', body: { enabled: true, guildId: '123456789012345678', removalGraceMinutes: 5, syncIntervalMinutes: 10, responses: { enabled: true, granted: '@{user} boosts {server} as {discord_user}.', removed: '' } } });
+  });
+
+  await t.test('Booster member status is escaped and manual linking requires verified ownership before its exact request', async (t) => {
+    const f = await fixture(t, { boosters: {
+      settings: { enabled: true, guildId: '123456789012345678', removalGraceMinutes: 5, syncIntervalMinutes: 10, responses: { enabled: false } },
+      connection: { ready: true, botConnected: true, guildFound: true, memberIntent: 'requested', guildName: 'Qwert Server', error: '' },
+      linking: { ready: true, twitchReady: true, discordReady: true },
+      members: [
+        { linkId: 'link1', discordUserId: '223456789012345678', discordUsername: '<script>discord</script>', twitchUserId: '42', twitchUsername: 'viewer', linked: true, boosting: null, vipStatus: 'waiting_slot', manualPaused: false, sourceLabels: ['Permanent VIP'], error: '<img src=x> Slot status uncertain' },
+        { linkId: 'link2', discordUserId: '423456789012345678', discordUsername: 'other.member', twitchUserId: '43', twitchUsername: 'otherviewer', linked: true, boosting: null, vipStatus: 'disabled', linkSource: 'manual', sourceLabels: ['Temporary VIP'] }
+      ],
+      unlinkedBoosters: [{ discordUserId: '323456789012345678', discordUsername: 'new.booster', boosting: true }]
+    } });
+    await f.openBoosters();
+    const rows = f.$('vipBoosterMembersBody').innerHTML;
+    assert.match(rows, /Waiting for a VIP slot/); assert.match(rows, /Unknown/); assert.match(rows, /Permanent VIP/);
+    assert.match(rows, /Synchronization off/); assert.match(rows, /Moderator-verified link/);
+    assert.match(f.$('vipBoosterUpdatedAt').textContent, /^Last sync:/);
+    assert(!rows.includes('<script>')); assert(!rows.includes('<img'));
+    await f.clickAction('booster-prefill', '323456789012345678');
+    assert.equal(f.$('vipBoosterManualDiscordId').value, '323456789012345678'); assert.equal(f.calls.length, 0);
+    f.$('vipBoosterManualTwitchUsername').value = '@NewViewer';
+    await f.$('vipBoosterManualLinkForm').emit('submit'); assert.equal(f.calls.length, 0);
+    f.$('vipBoosterManualVerified').checked = true; await f.$('vipBoosterManualVerified').emit('change');
+    f.$('vipBoosterManualDiscordId').value = '12345678901234567890123'; await f.$('vipBoosterManualLinkForm').emit('submit');
+    assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterManualLinkMessage').textContent, /16 to 22 digits/);
+    f.$('vipBoosterManualDiscordId').value = '323456789012345678';
+    f.setResponse({ success: true, message: 'Moderator-verified link saved.' });
+    await f.$('vipBoosterManualLinkForm').emit('submit');
+    assert.deepEqual(f.calls[0], { url: '/vips/boosters/links', method: 'POST', body: { discordUserId: '323456789012345678', twitchUsername: 'newviewer' } });
+    assert.equal(f.$('vipBoosterManualVerified').checked, false);
+    await f.clickAction('booster-verify', 'link1'); await until(() => f.calls.length === 2 && !f.$('vipBoosterSyncBtn').disabled);
+    assert.deepEqual(f.calls[1], { url: '/vips/boosters/links/link1/verify', method: 'POST', body: {} });
+    await f.clickAction('booster-pause', '42'); await until(() => f.calls.length === 3 && !f.$('vipBoosterSyncBtn').disabled);
+    assert.deepEqual(f.calls[2], { url: '/vips/boosters/users/42', method: 'PATCH', body: { paused: true } });
+    await f.clickAction('booster-unlink', 'link1'); await until(() => f.calls.length === 4 && !f.$('vipBoosterSyncBtn').disabled);
+    assert.deepEqual(f.calls[3], { url: '/vips/boosters/links/link1', method: 'DELETE', body: {} });
+  });
+
+  await t.test('mixed VIP benefits show Booster access without changing expiry semantics and Booster recovery uses no points', async (t) => {
+    const f = await fixture(t, { authorization: { ready: false, authorized: true, canManageVips: true, canManageRewards: false },
+      vips: [
+        { userId: '41', username: 'mixedviewer', vipType: 'temporary', status: 'active', expiresAt: '2026-12-20T12:00:00Z', canExtend: true, canMakePermanent: true, canRevoke: true, activeSources: [{ type: 'temporary', label: 'Temporary VIP' }, { type: 'booster', label: 'Discord Booster' }] },
+        { userId: '42', username: 'boosterviewer', vipType: 'booster', status: 'active', canExtend: false, canMakePermanent: true, canRevoke: true, activeSources: [{ type: 'booster', label: 'Discord Booster' }] }
+      ],
+      redemptions: [{ redemptionId: 'booster-review', source: 'booster', username: 'boosterviewer', vipType: 'booster', status: 'review', canVerify: true, canConfirm: true, canRetry: false, canReject: true, recovery: { verificationId: 'boosterverification1234', checkedAt: new Date().toISOString(), vipStatus: 'present', redemptionStatus: 'NOT_APPLICABLE' } }]
+    });
+    assert.equal(f.$('vipBoosterCount').textContent, 2); assert.equal(f.$('vipManagedCount').textContent, 1);
+    assert.match(f.$('vipMembersBody').innerHTML, /Other active VIP access can keep this badge/);
+    assert.match(f.$('vipMembersBody').innerHTML, /While eligible Discord boosting continues/);
+    assert(!f.action('extend', '42')); assert(f.action('permanent', '42'));
+    f.$('vipMemberFilter').value = 'booster'; await f.$('vipMemberFilter').emit('change');
+    assert.match(f.$('vipMembersBody').innerHTML, /mixedviewer/); assert.match(f.$('vipMembersBody').innerHTML, /boosterviewer/);
+    assert(f.action('close-manual', 'booster-review')); assert(!f.action('reject-redemption', 'booster-review'));
+    await f.clickAction('confirm-manual', 'booster-review');
+    assert.equal(f.$('vipConfirmDialogTitle').textContent, 'Confirm VIP');
+    assert.match(f.$('vipConfirmEffect').textContent, /Booster VIP/);
+    assert.match(f.$('vipConfirmPointEffect').textContent, /No channel points/);
+    f.$('vipConfirmOwnership').checked = true; await f.$('vipConfirmOwnership').emit('change'); assert.equal(f.$('vipConfirmBtn').disabled, false);
+    await f.$('vipConfirmForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipConfirmDialog').open);
+    assert.deepEqual(f.calls[0].body, { confirmed: true, verificationId: 'boosterverification1234' });
   });
 });

@@ -130,6 +130,7 @@ function reasonText(outcome, failureReason) {
   if (outcome === 'review') return 'The VIP result could not be confirmed and needs moderator review.';
   if (outcome === 'refundPending') return 'The Channel Point refund has not been confirmed yet.';
   if (failureReason === 'rejected') return 'A moderator rejected this VIP request.';
+  if (failureReason === 'alreadyBooster') return 'You had active Booster VIP when this request was checked.';
   if (failureReason === 'sessionOffline') return 'This request was outside a verified live stream session.';
   if (failureReason === 'sessionEnded') return 'The stream session tied to this request has ended.';
   if (failureReason === 'sessionLimit') return 'This reward has already reached its limit for this stream session.';

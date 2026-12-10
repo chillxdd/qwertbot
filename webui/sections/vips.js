@@ -1,6 +1,6 @@
 const DURATION_UNITS = { minutes: 60, hours: 3600, days: 86400, weeks: 604800 };
 const MAX_DURATION_SECONDS = 365 * 86400;
-const VIP_TYPES = { temporary: 'Temporary VIP', stream_session: 'Stream Session VIP', permanent: 'Permanent VIP' };
+const VIP_TYPES = { temporary: 'Temporary VIP', stream_session: 'Stream Session VIP', permanent: 'Permanent VIP', booster: 'Booster VIP' };
 const DEFAULT_REWARD_TITLES = { temporary: '7 Day VIP', stream_session: 'Stream Session VIP', permanent: 'Permanent VIP' };
 const DEFAULT_REWARD_PROMPTS = {
   temporary: 'Temporary VIP access. Wait for your current VIP to expire before redeeming again. Attempts while VIP is active are refunded.',
@@ -29,6 +29,8 @@ const RESPONSE_FIELDS = [
 ];
 const RESPONSE_TOKENS = new Set(['user', 'display_name', 'reward', 'vip_type', 'duration', 'remaining', 'expires_at', 'points', 'reason']);
 const RESPONSE_MAX_LENGTH = 500;
+const BOOSTER_RESPONSE_TOKENS = new Set(['user', 'display_name', 'discord_user', 'server']);
+const DEFAULT_BOOSTER_RESPONSES = { enabled: false, granted: '{user} now has VIP while boosting the Discord server. Thank you for the support!', removed: "{user}'s Booster VIP has ended." };
 function cleanResponseText(value) {
   return String(value ?? '').replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
     .replace(/[\u0000-\u001F\u007F-\u009F]+/gu, ' ')
@@ -74,6 +76,10 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   let responseEditorTarget = 'shared';
   let responseEditorMode = 'override';
   let responseOverrideDraft = null;
+  let boosterState = null;
+  let boosterLoading = null;
+  let boosterSettingsDirty = false;
+  let boosterSettingsLoaded = false;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'your local time';
 
   function message(id, text = '', error = false) {
@@ -83,12 +89,12 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     el.classList.toggle('bad', error);
   }
 
-  function normalizeResponseTemplate(value, label) {
+  function normalizeResponseTemplate(value, label, tokens = RESPONSE_TOKENS) {
     const normalized = cleanResponseText(value);
     if (Array.from(normalized).length > RESPONSE_MAX_LENGTH) throw new Error(`${label} must contain at most 500 characters.`);
     if (responseStartsCommand(normalized)) throw new Error(`${label} cannot start with a slash or dot command.`);
     const text = normalized.replace(/\{([^{}]*)\}/gu, (match, token) => {
-      if (!RESPONSE_TOKENS.has(token)) throw new Error(`${label} uses an unsupported token: ${match}`);
+      if (!tokens.has(token)) throw new Error(`${label} uses an unsupported token: ${match}`);
       return '';
     });
     if (/[{}]/.test(text)) throw new Error(`${label} contains an incomplete or unsupported token. Use the listed tokens in single braces.`);
@@ -260,6 +266,135 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipResponsesUnsaved').textContent = responseSettingsDirty ? 'Unsaved responses' : '';
   }
 
+  function boosterResponsesPayload() {
+    return { enabled: $('vipBoosterResponsesEnabled').checked,
+      granted: normalizeResponseTemplate($('vipBoosterResponseGranted').value, 'Booster grant response', BOOSTER_RESPONSE_TOKENS),
+      removed: normalizeResponseTemplate($('vipBoosterResponseRemoved').value, 'Booster removal response', BOOSTER_RESPONSE_TOKENS) };
+  }
+
+  function renderBoosterPreview() {
+    for (const [id, label] of [['vipBoosterResponseGranted', 'Booster grant response'], ['vipBoosterResponseRemoved', 'Booster removal response']]) {
+      const count = Array.from(cleanResponseText($(id).value)).length;
+      $(`${id}Count`).textContent = `${count}/500`;
+      $(`${id}Count`).classList.toggle('bad', count > RESPONSE_MAX_LENGTH);
+      let error = '';
+      try { normalizeResponseTemplate($(id).value, label, BOOSTER_RESPONSE_TOKENS); } catch (err) { error = err.message; }
+      $(id).setCustomValidity?.(error);
+    }
+    const masterOff = sharedResponses().enabled === false;
+    $('vipBoosterMasterNotice').hidden = !masterOff;
+    $('vipBoosterResponsePreviewDetail').textContent = 'Sample only. No message is sent.';
+    if (masterOff || !$('vipBoosterResponsesEnabled').checked) {
+      $('vipBoosterResponsePreview').textContent = masterOff ? 'Booster responses are muted by the shared VIP response master switch.' : 'Booster chat responses are off.';
+      return;
+    }
+    try {
+      const key = $('vipBoosterResponsePreviewType').value === 'removed' ? 'removed' : 'granted';
+      const template = boosterResponsesPayload()[key];
+      if (!template) { $('vipBoosterResponsePreview').textContent = 'This outcome is silent because its response is blank.'; return; }
+      const sample = { user: 'exampleviewer', display_name: 'ExampleViewer', discord_user: 'example.discord', server: boosterState?.connection?.guildName || 'Qwert’s Discord' };
+      const rendered = cleanResponseText(template.replace(/\{([^{}]*)\}/gu, (_, token) => sample[token]));
+      if (!rendered || responseStartsCommand(rendered)) { $('vipBoosterResponsePreview').textContent = 'This sample would be silent because its rendered text is empty or starts with a command.'; return; }
+      const characters = Array.from(rendered);
+      const preview = characters.length <= RESPONSE_MAX_LENGTH ? rendered : `${characters.slice(0, RESPONSE_MAX_LENGTH - 1).join('').trimEnd()}…`;
+      $('vipBoosterResponsePreview').textContent = preview;
+      $('vipBoosterResponsePreviewDetail').textContent = `Sample only. No message is sent. ${Array.from(preview).length}/500 characters${characters.length > RESPONSE_MAX_LENGTH ? ' · Shortened to the chat limit.' : '.'}`;
+    } catch (err) { $('vipBoosterResponsePreview').textContent = err.message; }
+  }
+
+  function renderBoosterSettings() {
+    if (!boosterState) return;
+    if (!boosterSettingsLoaded || !boosterSettingsDirty) {
+      const settings = boosterState.settings || {};
+      const defaults = { ...DEFAULT_BOOSTER_RESPONSES, ...(boosterState.responseDefaults || {}) };
+      const responses = { ...defaults, ...(settings.responses || {}) };
+      $('vipBoosterEnabled').checked = settings.enabled === true;
+      $('vipBoosterGuildId').value = settings.guildId || '';
+      $('vipBoosterRemovalGrace').value = settings.removalGraceMinutes ?? 5;
+      $('vipBoosterSyncInterval').value = settings.syncIntervalMinutes ?? 10;
+      $('vipBoosterResponsesEnabled').checked = responses.enabled === true;
+      $('vipBoosterResponseGranted').value = responses.granted;
+      $('vipBoosterResponseRemoved').value = responses.removed;
+      $('vipBoosterResponseGranted').placeholder = defaults.granted;
+      $('vipBoosterResponseRemoved').placeholder = defaults.removed;
+      boosterSettingsLoaded = true;
+    }
+    $('vipBoosterGuildId').required = $('vipBoosterEnabled').checked;
+    $('vipBoosterSettingsUnsaved').textContent = boosterSettingsDirty ? 'Unsaved Booster settings' : '';
+    renderBoosterPreview();
+  }
+
+  function renderBoosterMembers() {
+    const query = $('vipBoosterSearch').value.trim().toLowerCase();
+    const filter = $('vipBoosterMemberFilter').value;
+    const labels = { active: 'Booster VIP active', covered: 'Covered by another VIP benefit', protected: 'Existing VIP preserved', pending: 'Waiting to sync', unknown: 'VIP status unknown', waiting_slot: 'Waiting for a VIP slot', paused: 'Auto-grants paused', inactive: 'No active Booster VIP', removal_pending: 'Removal pending', review: 'Needs review', disabled: 'Synchronization off' };
+    const members = Array.isArray(boosterState?.members) ? boosterState.members : [];
+    const filtered = members.filter((member) => {
+      if (filter === 'boosting' && member.boosting !== true) return false;
+      if (filter === 'attention' && !member.error && !['unknown', 'waiting_slot', 'pending', 'removal_pending', 'review'].includes(member.vipStatus)) return false;
+      return !query || `${member.twitchUsername || ''} ${member.discordUsername || ''} ${member.discordUserId || ''} ${member.twitchUserId || ''}`.toLowerCase().includes(query);
+    });
+    $('vipBoosterMembersBody').innerHTML = filtered.map((member) => {
+      const paused = member.manualPaused ?? member.paused === true;
+      const actions = [];
+      if (member.linkId && member.linked !== false) actions.push(button('booster-verify', member.linkId, 'Verify Status'));
+      if (member.twitchUserId) actions.push(button('booster-pause', member.twitchUserId, paused ? 'Resume auto-grants' : 'Pause auto-grants'));
+      if (member.linkId && member.linked !== false) actions.push(button('booster-unlink', member.linkId, 'Unlink', { danger: true }));
+      const boost = member.boosting === true ? badge('Boosting', 'good') : member.boosting === false ? badge('Not boosting', 'neutral') : badge('Unknown', 'warn');
+      const status = labels[member.vipStatus] || String(member.vipStatus || 'Not checked').replace(/_/g, ' ');
+      const tone = member.error || ['pending', 'unknown', 'waiting_slot', 'removal_pending', 'review'].includes(member.vipStatus) ? 'warn' : ['active', 'covered'].includes(member.vipStatus) ? 'good' : 'neutral';
+      const sources = Array.isArray(member.sourceLabels) ? member.sourceLabels.map((source) => typeof source === 'string' ? source : source?.label || '').filter(Boolean) : [];
+      return `<tr><td><strong>${esc(member.twitchUsername || member.twitchUserId || 'Twitch account unavailable')}</strong><div class="detail">Discord: ${esc(member.discordUsername || member.discordUserId || 'Unknown')}</div>${member.discordUserId ? `<div class="detail">ID: ${esc(member.discordUserId)}</div>` : ''}${member.linked === false ? '<div class="detail warn">Unlinked · benefit cleanup pending</div>' : member.linkSource === 'manual' || member.source === 'manual' ? '<div class="detail">Moderator-verified link</div>' : ''}</td><td>${boost}</td><td>${badge(status, tone)}${paused ? '<div class="detail">Future Booster grants are paused for this viewer.</div>' : ''}${sources.length ? `<div class="detail">VIP benefits: ${esc(sources.join(' · '))}</div>` : ''}${member.removalDueAt ? `<div class="detail">Removal grace ends ${esc(date(member.removalDueAt))}. Other active VIP benefits remain.</div>` : ''}${member.error ? `<div class="detail bad">${esc(member.error)}</div>` : ''}</td><td>${esc(date(member.lastCheckedAt))}${member.boosting === null ? '<div class="detail warn">Boost eligibility is not confirmed.</div>' : ''}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
+    }).join('') || '<tr><td colspan="5" class="vip-empty">No linked members match this view. Viewers can link their accounts from the public page, or a moderator can add a verified link below.</td></tr>';
+    const unlinked = Array.isArray(boosterState?.unlinkedBoosters) ? boosterState.unlinkedBoosters : [];
+    $('vipBoosterUnlinkedList').innerHTML = unlinked.map((member) => `<div class="vip-booster-unlinked-row"><div><strong>${esc(member.discordUsername || member.discordUserId || 'Discord booster')}</strong><div class="detail">Discord ID: ${esc(member.discordUserId || 'Unknown')}</div></div>${member.discordUserId ? button('booster-prefill', member.discordUserId, 'Add link') : ''}</div>`).join('') || '<div class="detail">No unlinked boosters were reported in the latest check.</div>';
+  }
+
+  function renderBoosters() {
+    if (!boosterState) return;
+    const connection = boosterState.connection || {};
+    const linking = boosterState.linking || {};
+    const settings = boosterState.settings || {};
+    $('vipBoosterConnectionStatus').textContent = connection.ready ? 'READY' : connection.botConnected ? 'SETUP NEEDED' : 'NOT CONNECTED';
+    $('vipBoosterConnectionStatus').className = `value ${connection.ready ? 'good' : 'warn'}`;
+    const intent = { requested: 'Member status updates requested', missing: 'Member status access is missing', disabled: 'Member status updates are disabled', unknown: 'Member status access is unknown' };
+    $('vipBoosterConnectionDetail').textContent = [connection.guildName ? `Server: ${connection.guildName}` : connection.guildFound === false ? 'Configured server not found' : '', intent[connection.memberIntent] || '', connection.error || ''].filter(Boolean).join(' · ');
+    $('vipBoosterLinkingStatus').textContent = linking.ready ? 'VIEWER LINKING READY' : 'VIEWER LINKING UNAVAILABLE';
+    $('vipBoosterLinkingStatus').className = `value ${linking.ready ? 'good' : 'warn'}`;
+    $('vipBoosterLinkingDetail').textContent = `Twitch sign-in: ${linking.twitchReady ? 'ready' : 'not configured'} · Discord sign-in: ${linking.discordReady ? 'ready' : 'not configured'}. Viewers link their own accounts at /link-accounts.`;
+    $('vipBoosterGlobalStatus').textContent = settings.enabled === true
+      ? connection.ready ? 'Booster VIP synchronization is enabled. The status below reflects the latest checks. Unknown or failed checks do not prove a boost ended.' : 'Booster VIP synchronization is enabled but the Discord connection needs attention. Existing eligibility is not treated as ended merely because a check failed.'
+      : 'Booster VIP synchronization is off. Booster benefits end after the removal grace period; other VIP benefits remain.';
+    if (boosterState.lastError) $('vipBoosterGlobalStatus').textContent += ` ${boosterState.lastError}`;
+    $('vipBoosterUpdatedAt').textContent = `Last sync: ${date(boosterState.lastSyncAt)}. Fallback check interval: ${settings.syncIntervalMinutes ?? 10} minutes. Refreshing this view does not send chat messages.`;
+    renderBoosterSettings();
+    renderBoosterMembers();
+    applyControls();
+  }
+
+  async function refreshBoosters({ announce = false } = {}) {
+    if (boosterLoading) return boosterLoading;
+    if (announce) message('vipBoosterMessage', 'Refreshing Booster VIP status...');
+    boosterLoading = (async () => {
+      try {
+        boosterState = await request('/vips/boosters');
+        renderBoosters();
+        if (announce) message('vipBoosterMessage', 'Booster VIP status refreshed.');
+      } catch (err) { message('vipBoosterMessage', err.message, true); throw err; }
+      finally { boosterLoading = null; applyControls(); }
+    })();
+    applyControls();
+    return boosterLoading;
+  }
+
+  async function reloadBoostersAndVips() {
+    if (boosterLoading) await boosterLoading.catch(() => {});
+    if (loading) await loading.catch(() => {});
+    const results = await Promise.allSettled([refreshBoosters(), refresh()]);
+    const rejected = results.find((result) => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+  }
+
   function descriptionNotice() {
     const legacy = $('vipRewardPrompt').value.trim() === OLD_TEMPORARY_REWARD_PROMPT;
     $('vipRewardDescriptionNotice').hidden = !legacy;
@@ -275,6 +410,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   function duration(item) {
     if (item.vipType === 'permanent') return 'No expiry';
     if (item.vipType === 'stream_session') return 'Until this stream session ends';
+    if (item.vipType === 'booster') return 'While eligible Discord boosting continues';
     const amount = Number(item.durationAmount);
     const unit = item.durationUnit;
     if (!DURATION_UNITS[unit] || !Number.isFinite(amount)) return 'Not configured';
@@ -288,6 +424,8 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   function permanentMember(item) {
     return vipType(item) === 'permanent' || item.permanent === true;
   }
+  function hasBoosterBenefit(item) { return vipType(item) === 'booster' || (Array.isArray(item.activeSources) && item.activeSources.some((source) => source.type === 'booster')); }
+  function nonPointsRequest(item) { return Boolean(item?.source && item.source !== 'redemption'); }
 
   function entitlement(item) {
     return `${VIP_TYPES[vipType(item)]} · ${duration(item)}`;
@@ -384,15 +522,21 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipResetResponsesBtn').disabled = busy || !responseSettingsDirty;
     $('vipResponseTarget').disabled = busy;
     $('vipSharedResponseMode').disabled = busy;
+    $('vipBoosterSyncBtn').disabled = busy || Boolean(boosterLoading) || !boosterState;
+    $('vipBoosterSaveSettingsBtn').disabled = busy || !boosterState;
+    $('vipBoosterResetSettingsBtn').disabled = busy || !boosterSettingsDirty;
+    $('vipBoosterManualLinkBtn').disabled = busy || !boosterState?.settings?.guildId || !$('vipBoosterManualVerified').checked;
+    for (const id of ['vipBoosterEnabled', 'vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterSyncInterval', 'vipBoosterResponsesEnabled', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved', 'vipBoosterManualDiscordId', 'vipBoosterManualTwitchUsername', 'vipBoosterManualVerified']) $(id).disabled = busy || !boosterState;
     updateRewardResponseMode();
     updateResponseSettingsMode();
     const confirming = (state?.redemptions || []).find((item) => item.redemptionId === confirmingRedemptionId);
     const canConfirm = confirming?.canConfirm && confirming?.recovery?.verificationId === confirmingVerificationId;
     $('vipConfirmBtn').disabled = busy || !$('vipConfirmOwnership').checked || !canConfirm
-      || !auth.canManageVips || (confirming?.source !== 'manual' && !auth.canManageRewards);
+      || !auth.canManageVips || (!nonPointsRequest(confirming) && !auth.canManageRewards);
     document.querySelectorAll('#vipPanel [data-vip-write]').forEach((el) => {
       const action = el.dataset.vipAction || '';
-      const allowed = ['edit-reward', 'pause-reward', 'reject-redemption'].includes(action) ? auth.canManageRewards
+      const allowed = action.startsWith('booster-') ? Boolean(boosterState)
+        : ['edit-reward', 'pause-reward', 'reject-redemption'].includes(action) ? auth.canManageRewards
         : ['retry-redemption', 'confirm-redemption'].includes(action) ? auth.canManageRewards && auth.canManageVips
           : ['verify-redemption', 'verify-manual'].includes(action) ? auth.authorized || auth.stored
           : auth.canManageVips;
@@ -444,12 +588,13 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     const filter = $('vipMemberFilter').value;
     const filtered = people.filter((item) => {
       const type = permanentMember(item) ? 'permanent' : vipType(item);
-      if (filter !== 'all' && filter !== type) return false;
+      if (filter === 'booster' ? !hasBoosterBenefit(item) : filter !== 'all' && filter !== type) return false;
       return !query || `${item.username || ''} ${item.displayName || ''}`.toLowerCase().includes(query);
     });
     const rows = filtered.map((item) => {
       const permanent = permanentMember(item);
       const session = vipType(item) === 'stream_session';
+      const booster = vipType(item) === 'booster';
       const status = permanent ? badge('Permanent VIP', 'neutral')
         : badge(item.status === 'active' ? VIP_TYPES[vipType(item)] : String(item.status || 'Managed').replace(/_/g, ' '), item.lastError ? 'warn' : 'good');
       const actions = [];
@@ -458,12 +603,16 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       if (item.canRevoke) actions.push(button('revoke', item.userId, 'Revoke', { danger: true }));
       const permanentDetail = permanent ? `<div class="detail">${esc(item.originDetail || (item.origin === 'external' || item.managed === false ? 'No QwertBot grant record. No automatic expiry.' : 'No automatic expiry. Can be removed manually.'))}</div>` : '';
       const pendingRemoval = ['revoking', 'revoke_pending'].includes(item.status) ? '<div class="detail warn">Removal pending</div>' : '';
-      return `<tr><td>${viewer(item)}</td><td>${status}${permanentDetail}${pendingRemoval}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</td><td>${permanent ? 'No expiry' : session ? esc(sessionExpiry(item)) : `${esc(date(item.expiresAt))}<div class="detail">${esc(remaining(item.expiresAt))}</div>`}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">Read-only</span>'}</div></td></tr>`;
+      const sources = Array.isArray(item.activeSources) ? item.activeSources : [];
+      const sourceLabels = sources.length ? `<div class="vip-source-labels">${sources.map((source) => badge(source.label || VIP_TYPES[source.type] || 'Existing VIP benefit', 'neutral')).join(' ')}</div>` : '';
+      const overlap = sources.length > 1 && !permanent ? '<div class="detail">Other active VIP access can keep this badge.</div>' : '';
+      return `<tr><td>${viewer(item)}</td><td>${status}${sourceLabels}${permanentDetail}${pendingRemoval}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</td><td>${permanent ? 'No expiry' : booster ? 'While eligible Discord boosting continues' : session ? esc(sessionExpiry(item)) : `${esc(date(item.expiresAt))}<div class="detail">${esc(remaining(item.expiresAt))}</div>`}${overlap}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">Read-only</span>'}</div></td></tr>`;
     });
     $('vipMembersBody').innerHTML = rows.join('') || `<tr><td colspan="4" class="vip-empty">${query || filter !== 'all' ? 'No VIPs match this filter.' : 'No VIPs to show yet. Create a reward or grant VIP above.'}</td></tr>`;
     $('vipManagedCount').textContent = people.filter((item) => !permanentMember(item) && vipType(item) === 'temporary').length;
     $('vipSessionCount').textContent = people.filter((item) => vipType(item) === 'stream_session').length;
     $('vipPermanentCount').textContent = people.filter(permanentMember).length;
+    $('vipBoosterCount').textContent = people.filter(hasBoosterBenefit).length;
   }
 
   function renderRewards() {
@@ -504,14 +653,14 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipRedemptionsBody').innerHTML = filtered.map((item) => {
       const tone = needsAttention(item) ? 'warn' : ['fulfilled', 'refunded'].includes(item.status) ? 'good' : 'neutral';
       const actions = [];
-      const manual = item.source === 'manual';
+      const manual = nonPointsRequest(item);
       if (item.canVerify) actions.push(button(manual ? 'verify-manual' : 'verify-redemption', item.redemptionId, 'Verify Status'));
       if (item.canConfirm) actions.push(button(manual ? 'confirm-manual' : 'confirm-redemption', item.redemptionId, manual ? 'Confirm VIP' : 'Confirm & Fulfill'));
       if (item.canRetry) actions.push(button(manual ? 'retry-manual' : 'retry-redemption', item.redemptionId, 'Retry'));
       if (item.canReject) actions.push(button(manual ? 'close-manual' : 'reject-redemption', item.redemptionId, manual ? 'Close Request' : 'Reject & Refund', { danger: true }));
       const showEvidence = item.canVerify || item.recovery?.checkedAt || needsAttention(item);
       const confirmation = item.confirmation?.confirmedAt ? `<div class="detail vip-confirmation-audit">Confirmed through authenticated WebUI · ${esc(date(item.confirmation.confirmedAt))}<br>Shared moderator session; individual moderator identity is not recorded.</div>` : '';
-      return `<tr><td>${viewer(item)}<div class="detail">${esc(date(item.redeemedAt))}</div></td><td>${esc(item.rewardTitle || (manual ? 'Manual VIP' : 'VIP reward'))}<div class="detail">${esc(entitlement(item))}</div></td><td class="vip-recovery-result">${badge(REDEMPTION_LABELS[item.status] || String(item.status || 'Unknown').replace(/_/g, ' '), tone)}${item.sessionQuotaHeld ? ` ${badge('Session quota held', 'warn')}` : ''}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}${item.expiresAt && vipType(item) !== 'permanent' ? `<div class="detail">VIP expiry: ${esc(date(item.expiresAt))}</div>` : ''}${showEvidence ? recoveryMarkup(item) : ''}${confirmation}${chatNoticeMarkup(item)}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
+      return `<tr><td>${viewer(item)}<div class="detail">${esc(date(item.redeemedAt))}</div></td><td>${esc(item.rewardTitle || (item.source === 'booster' ? 'Discord Booster' : manual ? 'Manual VIP' : 'VIP reward'))}<div class="detail">${esc(entitlement(item))}</div></td><td class="vip-recovery-result">${badge(REDEMPTION_LABELS[item.status] || String(item.status || 'Unknown').replace(/_/g, ' '), tone)}${item.sessionQuotaHeld ? ` ${badge('Session quota held', 'warn')}` : ''}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}${item.expiresAt && vipType(item) !== 'permanent' ? `<div class="detail">VIP expiry: ${esc(date(item.expiresAt))}</div>` : ''}${showEvidence ? recoveryMarkup(item) : ''}${confirmation}${chatNoticeMarkup(item)}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
     }).join('') || `<tr><td colspan="4" class="vip-empty">${$('vipRedemptionFilter').value === 'attention' ? 'No redemptions need attention.' : 'Reward requests will appear here when viewers redeem a configured VIP reward.'}</td></tr>`;
   }
 
@@ -522,6 +671,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     renderRewards();
     renderRedemptions();
     renderSettings();
+    renderBoosters();
     if ($('vipDurationDialog').open && !extendingUserId) updateTypeFields('grant');
     if ($('vipConfirmDialog').open && confirmingRedemptionId) {
       const current = (state?.redemptions || []).find((item) => item.redemptionId === confirmingRedemptionId);
@@ -580,7 +730,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function entitlementPayload(typeId, prefix) {
     const type = $(typeId).value;
-    if (!Object.hasOwn(VIP_TYPES, type)) throw new Error('Choose Temporary VIP, Stream Session VIP, or Permanent VIP.');
+    if (!['temporary', 'stream_session', 'permanent'].includes(type)) throw new Error('Choose Temporary VIP, Stream Session VIP, or Permanent VIP.');
     return type === 'temporary' ? { vipType: type, ...durationPayload(prefix) } : { vipType: type };
   }
 
@@ -588,7 +738,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     const reward = kind === 'reward';
     const typeId = reward ? 'vipRewardType' : 'vipGrantType';
     const prefix = reward ? 'vipRewardDuration' : 'vipGrantDuration';
-    const type = Object.hasOwn(VIP_TYPES, $(typeId).value) ? $(typeId).value : 'temporary';
+    const type = ['temporary', 'stream_session', 'permanent'].includes($(typeId).value) ? $(typeId).value : 'temporary';
     const permanent = type === 'permanent';
     const session = type === 'stream_session';
     const timed = type === 'temporary';
@@ -677,16 +827,17 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     if (!item?.canConfirm || !item.recovery?.verificationId) return;
     confirmingRedemptionId = redemptionId;
     confirmingVerificationId = item.recovery.verificationId;
-    const manual = item.source === 'manual';
+    const manual = nonPointsRequest(item);
     $('vipConfirmDialogTitle').textContent = manual ? 'Confirm VIP' : 'Confirm & Fulfill';
     $('vipConfirmRequest').textContent = `${item.displayName || item.username || 'Viewer'} · ${item.rewardTitle || 'VIP request'} · ${entitlement(item)}`;
     $('vipConfirmEvidence').innerHTML = recoveryMarkup(item);
     $('vipConfirmEffect').textContent = vipType(item) === 'permanent'
       ? 'QwertBot will adopt the viewer’s current Twitch VIP badge for this request as Permanent VIP. There will be no automatic expiry; it can still be removed manually.'
+      : vipType(item) === 'booster' ? 'QwertBot will adopt the viewer’s current Twitch VIP badge as Booster VIP while their linked Discord boost remains eligible. Other active VIP benefits remain in effect.'
       : vipType(item) === 'stream_session' ? 'QwertBot will adopt the viewer’s current Twitch VIP badge for this request’s stream session. It will be removed when that session ends after disconnect grace.'
       : `QwertBot will adopt the viewer’s current Twitch VIP badge for this request as Temporary VIP. Its ${duration(item)} expiry will start when you confirm.`;
     $('vipConfirmPointEffect').textContent = manual
-      ? 'This is a manual request. No channel points are involved.'
+      ? item.source === 'booster' ? 'This is an automatic Booster VIP request. No channel points are involved.' : 'This is a manual request. No channel points are involved.'
       : 'This reward request will be fulfilled. The viewer’s channel points will stay spent.';
     $('vipConfirmOwnership').checked = false;
     $('vipConfirmBtn').textContent = manual ? 'Confirm VIP' : 'Confirm & Fulfill';
@@ -695,7 +846,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     openDialog('vipConfirmDialog');
   }
 
-  async function mutate(url, body, { method = 'POST', target = 'vipMessage', success = 'Saved.', close = null, pending = 'Applying...', afterSave } = {}) {
+  async function mutate(url, body, { method = 'POST', target = 'vipMessage', success = 'Saved.', close = null, pending = 'Applying...', afterSave, reload = refresh } = {}) {
     if (busy) return;
     busy = true;
     applyControls();
@@ -709,7 +860,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       message(target, outcome);
       message('vipMessage', outcome);
       if (loading) await loading.catch(() => {});
-      await refresh();
+      await reload();
       return data;
     } catch (err) {
       // A refused action can still reconcile Twitch status or replace recovery
@@ -719,7 +870,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       message(target, originalError, true);
       if (target !== 'vipMessage') message('vipMessage', originalError, true);
       if (loading) await loading.catch(() => {});
-      await refresh().catch(() => {});
+      await reload().catch(() => {});
       message(target, originalError, true);
       if (target !== 'vipMessage') message('vipMessage', originalError, true);
     } finally {
@@ -787,6 +938,39 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     } catch (err) { message('vipResponseSettingsMessage', err.message, true); }
   });
 
+  $('vipBoosterSettingsForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || !boosterState || !$('vipBoosterSettingsForm').reportValidity()) return;
+    try {
+      const enabled = $('vipBoosterEnabled').checked;
+      const guildId = $('vipBoosterGuildId').value.trim();
+      const removalGraceMinutes = Number($('vipBoosterRemovalGrace').value);
+      const syncIntervalMinutes = Number($('vipBoosterSyncInterval').value);
+      if ((enabled && !guildId) || (guildId && !/^\d{16,22}$/.test(guildId))) throw new Error('Enter a Discord server ID containing 16 to 22 digits before enabling Booster VIP.');
+      if (!Number.isInteger(removalGraceMinutes) || removalGraceMinutes < 0 || removalGraceMinutes > 60) throw new Error('Removal grace must be a whole number from 0 to 60 minutes.');
+      if (!Number.isInteger(syncIntervalMinutes) || syncIntervalMinutes < 1 || syncIntervalMinutes > 60) throw new Error('The fallback check interval must be a whole number from 1 to 60 minutes.');
+      await mutate('/vips/boosters/settings', { enabled, guildId, removalGraceMinutes, syncIntervalMinutes, responses: boosterResponsesPayload() }, {
+        method: 'PATCH', target: 'vipBoosterSettingsMessage', success: 'Booster settings saved.', reload: reloadBoostersAndVips,
+        afterSave: () => { boosterSettingsDirty = false; }
+      });
+    } catch (err) { message('vipBoosterSettingsMessage', err.message, true); }
+  });
+
+  $('vipBoosterManualLinkForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (busy || !boosterState || !$('vipBoosterManualVerified').checked || !$('vipBoosterManualLinkForm').reportValidity()) return;
+    try {
+      const discordUserId = $('vipBoosterManualDiscordId').value.trim();
+      const twitchUsername = $('vipBoosterManualTwitchUsername').value.trim().replace(/^@/, '').toLowerCase();
+      if (!/^\d{16,22}$/.test(discordUserId)) throw new Error('Enter a Discord user ID containing 16 to 22 digits.');
+      if (!/^[a-z0-9_]{1,25}$/.test(twitchUsername)) throw new Error('Enter a valid Twitch username.');
+      await mutate('/vips/boosters/links', { discordUserId, twitchUsername }, {
+        target: 'vipBoosterManualLinkMessage', success: 'Account link processed. Check the member’s status below.', reload: reloadBoostersAndVips,
+        afterSave: () => { $('vipBoosterManualVerified').checked = false; $('vipBoosterManualDiscordId').value = ''; $('vipBoosterManualTwitchUsername').value = ''; }
+      });
+    } catch (err) { message('vipBoosterManualLinkMessage', err.message, true); }
+  });
+
   $('vipDurationForm').addEventListener('submit', (event) => {
     event.preventDefault();
     if (busy || !$('vipDurationForm').reportValidity()) return;
@@ -819,6 +1003,21 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     const id = target.dataset.vipId;
     const action = target.dataset.vipAction;
     const encoded = encodeURIComponent(id);
+    if (action === 'booster-prefill') {
+      $('vipBoosterManualDiscordId').value = id; $('vipBoosterManualTwitchUsername').value = ''; $('vipBoosterManualVerified').checked = false;
+      $('vipBoosterManualTwitchUsername').focus(); applyControls(); return;
+    }
+    if (action === 'booster-verify') return void mutate(`/vips/boosters/links/${encoded}/verify`, {}, { target: 'vipBoosterMessage', pending: 'Checking linked member status...', success: 'Member check completed. Review the updated status.', reload: reloadBoostersAndVips });
+    if (action === 'booster-pause') {
+      const member = (boosterState?.members || []).find((row) => String(row.twitchUserId) === id);
+      if (!member) return;
+      const paused = member.manualPaused ?? member.paused === true;
+      return void mutate(`/vips/boosters/users/${encoded}`, { paused: !paused }, { method: 'PATCH', target: 'vipBoosterMessage', success: paused ? 'Booster auto-grants resumed for this viewer. Check the updated status.' : 'Booster auto-grants paused for this viewer. Their existing badge is preserved.', reload: reloadBoostersAndVips });
+    }
+    if (action === 'booster-unlink') {
+      if (window.confirm('Unlink these Discord and Twitch accounts? Their Booster VIP benefit ends after removal grace. Other active VIP benefits remain.')) void mutate(`/vips/boosters/links/${encoded}`, {}, { method: 'DELETE', target: 'vipBoosterMessage', success: 'Account unlink processed. Check the member’s updated status.', reload: reloadBoostersAndVips });
+      return;
+    }
     const person = (state?.vips || []).find((item) => item.userId === id);
     const name = person?.displayName || person?.username || 'this viewer';
     if (action === 'edit-reward') return openReward(id);
@@ -832,7 +1031,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       const removalText = person && permanentMember(person)
         ? `Remove Permanent VIP from ${name} now?`
         : `Remove ${VIP_TYPES[vipType(person)]} from ${name} now and cancel their automatic expiry?`;
-      if (window.confirm(removalText)) void mutate(`/vips/grants/${encoded}/revoke`, {}, { success: 'VIP revocation processed. Check the status below.' });
+      if (window.confirm(`${removalText} Booster auto-grants for this viewer will also be paused.`)) void mutate(`/vips/grants/${encoded}/revoke`, {}, { success: 'VIP revocation processed. Check the status below.' });
     } else if (action === 'permanent') {
       if (window.confirm(`Give ${name} Permanent VIP? QwertBot will stop their automatic expiry. You can still remove VIP manually.`)) void mutate(`/vips/grants/${encoded}/permanent`, {}, { success: 'VIP changed to Permanent VIP. Automatic expiry is stopped.' });
     } else if (action === 'verify-redemption' || action === 'verify-manual') {
@@ -840,7 +1039,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     } else if (action === 'retry-redemption' || action === 'retry-manual') {
       void mutate(`/vips/redemptions/${encoded}/retry`, {}, { success: 'Redemption retry processed. Check the updated status below.' });
     } else if (action === 'close-manual') {
-      if (window.confirm('Close this manual VIP request? Any unconfirmed existing VIP will be left untouched.')) void mutate(`/vips/redemptions/${encoded}/reject`, {}, { success: 'Manual VIP request processed. Check its updated status below.' });
+      if (window.confirm('Close this VIP request? Any unconfirmed existing VIP will be left untouched. No channel points are involved.')) void mutate(`/vips/redemptions/${encoded}/reject`, {}, { success: 'VIP request processed. Check its updated status below.' });
     } else if (action === 'reject-redemption') {
       if (window.confirm('Reject this unfulfilled reward request and refund its channel points?')) void mutate(`/vips/redemptions/${encoded}/reject`, {}, { success: 'Rejection processed. The status below confirms whether the refund is complete or still pending.' });
     }
@@ -848,19 +1047,20 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function selectView(view) {
     activeView = view;
-    for (const key of ['members', 'rewards', 'redemptions', 'settings']) {
+    for (const key of ['members', 'rewards', 'boosters', 'redemptions', 'settings']) {
       const selected = key === view;
       $(`vip${key[0].toUpperCase() + key.slice(1)}View`).hidden = !selected;
       $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).classList.toggle('active', selected);
       $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).setAttribute('aria-selected', String(selected));
     }
+    if (view === 'boosters') void refreshBoosters().catch(() => {});
   }
 
-  for (const key of ['members', 'rewards', 'redemptions', 'settings']) $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).onclick = () => selectView(key);
+  for (const key of ['members', 'rewards', 'boosters', 'redemptions', 'settings']) $(`vip${key[0].toUpperCase() + key.slice(1)}Tab`).onclick = () => selectView(key);
   $('vipCreateRewardBtn').onclick = () => openReward();
   $('vipFirstPresetBtn').onclick = () => openReward(null, { first: true });
   $('vipGrantBtn').onclick = () => openDuration();
-  $('vipRefreshBtn').onclick = () => void refresh({ announce: true }).catch(() => {});
+  $('vipRefreshBtn').onclick = () => void (activeView === 'boosters' ? reloadBoostersAndVips() : refresh({ announce: true })).catch(() => {});
   $('vipConnectionsBtn').onclick = () => onOpenConnections?.();
   $('vipSearch').oninput = () => { renderMembers(); applyControls(); };
   $('vipMemberFilter').onchange = () => { renderMembers(); applyControls(); };
@@ -899,6 +1099,16 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     applyControls();
   };
   $('vipResetResponsesBtn').onclick = () => { loadResponseSettings(); $('vipResponsesUnsaved').textContent = ''; message('vipResponseSettingsMessage'); applyControls(); };
+  const markBoosterDirty = () => { boosterSettingsDirty = true; renderBoosterSettings(); applyControls(); };
+  for (const id of ['vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterSyncInterval', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved']) $(id).addEventListener('input', markBoosterDirty);
+  $('vipBoosterEnabled').onchange = markBoosterDirty;
+  $('vipBoosterResponsesEnabled').onchange = markBoosterDirty;
+  $('vipBoosterResponsePreviewType').onchange = renderBoosterPreview;
+  $('vipBoosterResetSettingsBtn').onclick = () => { boosterSettingsDirty = false; renderBoosterSettings(); message('vipBoosterSettingsMessage'); applyControls(); };
+  $('vipBoosterManualVerified').onchange = applyControls;
+  $('vipBoosterSearch').oninput = () => { renderBoosterMembers(); applyControls(); };
+  $('vipBoosterMemberFilter').onchange = () => { renderBoosterMembers(); applyControls(); };
+  $('vipBoosterSyncBtn').onclick = () => void mutate('/vips/boosters/sync', {}, { target: 'vipBoosterMessage', pending: 'Checking Discord boosts and VIP access...', success: 'Booster check requested. Review the last-check time and member statuses.', reload: reloadBoostersAndVips });
   $('vipRewardPrompt').addEventListener('input', descriptionNotice);
   for (const [buttonId, dialogId] of [['vipCancelRewardBtn', 'vipRewardDialog'], ['vipCloseRewardBtn', 'vipRewardDialog'], ['vipCancelDurationBtn', 'vipDurationDialog'], ['vipCloseDurationBtn', 'vipDurationDialog'], ['vipCancelConfirmBtn', 'vipConfirmDialog'], ['vipCloseConfirmBtn', 'vipConfirmDialog']]) {
     $(buttonId).onclick = () => { if (!busy) closeDialog(dialogId); };
@@ -925,7 +1135,10 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       selectView(activeView);
       void refresh().catch(() => {});
       refreshTimer = setInterval(() => {
-        if (visible && !document.hidden && !busy) void refresh().catch(() => {});
+        if (visible && !document.hidden && !busy) {
+          void refresh().catch(() => {});
+          if (activeView === 'boosters') void refreshBoosters().catch(() => {});
+        }
       }, 30000);
     }
   };
