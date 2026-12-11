@@ -69,6 +69,29 @@ test('stream status returns the exact live stream with validated identity and RF
   }
 });
 
+test('a valid single-broadcaster live row is accepted even if Twitch returns a pagination cursor', async () => {
+  for (const cursor of ['IA', 'eyJvZmZzZXQiOjF9']) {
+    const calls = [];
+    const { api } = fixture({ fetchImpl: async (url) => {
+      calls.push(new URL(url));
+      return response(200, { data: [LIVE_STREAM], pagination: { cursor } });
+    } });
+    assert.deepEqual(await api.getStream(), LIVE_STREAM);
+    assert.equal(calls.length, 1, 'a cursor must not start a pagination loop for one broadcaster');
+    assert.equal(calls[0].searchParams.get('user_id'), '123');
+    assert.equal(calls[0].searchParams.has('after'), false);
+  }
+});
+
+test('a cursor never bypasses validation of a live row', async () => {
+  for (const data of [[{ ...LIVE_STREAM, user_id: '999' }], [{ ...LIVE_STREAM, type: '' }],
+    [{ ...LIVE_STREAM, started_at: '2026-11-31T10:00:00Z' }], [LIVE_STREAM, LIVE_STREAM]]) {
+    const { api } = fixture({ fetchImpl: async () => response(200, { data, pagination: { cursor: 'IA' } }) });
+    await assert.rejects(api.getStream(), (error) =>
+      error.code === 'TWITCH_RESPONSE_UNCONFIRMED' && error.deliveryState === 'NOT_SENT' && !error.outcomeUnknown);
+  }
+});
+
 test('malformed or ambiguous stream data cannot be interpreted as offline or a different stream session', async () => {
   for (const data of [undefined, null, {}, [null], [{ ...LIVE_STREAM, id: '' }], [{ ...LIVE_STREAM, id: 456789 }],
     [{ ...LIVE_STREAM, id: 'other/stream' }], [{ ...LIVE_STREAM, user_id: '999' }], [{ ...LIVE_STREAM, user_id: 123 }],
@@ -78,10 +101,8 @@ test('malformed or ambiguous stream data cannot be interpreted as offline or a d
     const { api } = fixture({ fetchImpl: async () => response(200, { data }) });
     await assert.rejects(api.getStream(), (error) => error.code === 'TWITCH_RESPONSE_UNCONFIRMED' && error.deliveryState === 'NOT_SENT');
   }
-  for (const data of [[], [LIVE_STREAM]]) {
-    const { api } = fixture({ fetchImpl: async () => response(200, { data, pagination: { cursor: 'unexpected-next-page' } }) });
-    await assert.rejects(api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
-  }
+  const emptyWithCursor = fixture({ fetchImpl: async () => response(200, { data: [], pagination: { cursor: 'unexpected-next-page' } }) });
+  await assert.rejects(emptyWithCursor.api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
   const unexpectedSuccess = fixture({ fetchImpl: async () => response(201, { data: [] }) });
   await assert.rejects(unexpectedSuccess.api.getStream(), { code: 'TWITCH_RESPONSE_UNCONFIRMED' });
 });
@@ -99,6 +120,34 @@ test('unavailable stream status throws instead of closing a session as offline',
   const missing = fixture({ getBroadcasterId: async () => '' });
   await assert.rejects(missing.api.getStream(), (error) => error.reauthorizationRequired && /Diagnostics/.test(error.message));
   assert.equal(missing.state.requests.length, 0);
+});
+
+test('stream read errors give safe and specific diagnostics without exposing response contents', async () => {
+  const cases = [
+    { detail: 'request timed out', fetchImpl: async () => { throw Object.assign(new Error('secret-token'), { timedOut: true }); } },
+    { detail: 'network or response-read failure', fetchImpl: async () => { throw new Error('secret-token'); } },
+    { detail: 'request canceled', retryable: false, fetchImpl: async () => { throw Object.assign(new Error('secret-token'), { cancelled: true }); } },
+    { detail: 'invalid JSON response', fetchImpl: async () => new Response('secret-token', { status: 200 }) },
+    { detail: 'missing or invalid data array', fetchImpl: async () => response(200, { secret: 'secret-token' }) },
+    { detail: 'unexpected success status HTTP 201', fetchImpl: async () => response(201, { data: [LIVE_STREAM] }) },
+    { detail: 'empty stream list with a pagination cursor', fetchImpl: async () => response(200, { data: [], pagination: { cursor: 'secret-token' } }) },
+    { detail: 'multiple streams for one broadcaster', fetchImpl: async () => response(200, { data: [LIVE_STREAM, LIVE_STREAM] }) },
+    { detail: 'missing or invalid stream ID', fetchImpl: async () => response(200, { data: [{ ...LIVE_STREAM, id: '/secret-token' }] }) },
+    { detail: 'broadcaster ID does not match', fetchImpl: async () => response(200, { data: [{ ...LIVE_STREAM, user_id: 'secret-token' }] }) },
+    { detail: 'unexpected stream type', fetchImpl: async () => response(200, { data: [{ ...LIVE_STREAM, type: 'secret-token' }] }) },
+    { detail: 'missing or invalid stream start time', fetchImpl: async () => response(200, { data: [{ ...LIVE_STREAM, started_at: 'secret-token' }] }) }
+  ];
+  for (const { detail, fetchImpl, retryable = true } of cases) {
+    const { api } = fixture({ fetchImpl });
+    await assert.rejects(api.getStream(), (error) => {
+      assert.equal(error.message, `Could not verify the Twitch stream: ${detail}. Try again shortly.`);
+      assert.equal(error.code, 'TWITCH_RESPONSE_UNCONFIRMED');
+      assert.equal(error.deliveryState, 'NOT_SENT');
+      assert.equal(error.retryable, retryable);
+      assert.doesNotMatch(error.message, /secret-token|access-secret|refresh-secret/);
+      return true;
+    });
+  }
 });
 
 test('stream lookup cannot return an offline result after its configured broadcaster changes', async () => {

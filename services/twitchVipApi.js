@@ -208,10 +208,12 @@ function createTwitchVipApi(options = {}) {
           : 'TWITCH_CLIENT_ID is not configured.') };
   }
 
-  function unconfirmed(operation, mutating, cause) {
+  function unconfirmed(operation, mutating, cause, detail = '') {
     return new TwitchVipApiError(mutating
       ? `Twitch did not confirm ${operation.replace(/_/g, ' ')}. Check the current status before retrying.`
-      : 'Could not read the Twitch response. Try again shortly.', {
+      : operation === 'get_stream' && detail
+        ? `Could not verify the Twitch stream: ${detail}. Try again shortly.`
+        : 'Could not read the Twitch response. Try again shortly.', {
       status: 502, code: 'TWITCH_RESPONSE_UNCONFIRMED', retryable: cause?.cancelled !== true,
       deliveryState: mutating && cause?.deliveryState !== 'NOT_SENT' ? 'UNKNOWN' : 'NOT_SENT',
       cancelled: cause?.cancelled === true
@@ -252,21 +254,27 @@ function createTwitchVipApi(options = {}) {
           headers: { Authorization: `Bearer ${auth.accessToken}`, 'Client-Id': clientId,
             ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-      } catch (error) { throw unconfirmed(operation, mutating, error); }
+      } catch (error) {
+        throw unconfirmed(operation, mutating, error,
+          error?.cancelled ? 'request canceled' : error?.timedOut ? 'request timed out' : 'network or response-read failure');
+      }
       if (response.status === 401 && attempt === 0 && auth.refreshToken) {
         await refreshSafely();
         auth = await authRecord(scopes, { refreshExpired: false });
         continue;
       }
       if (!response.ok) throw responseError(response, operation, mutating, now());
-      if (expectedStatus !== null && response.status !== expectedStatus) throw unconfirmed(operation, mutating);
+      if (expectedStatus !== null && response.status !== expectedStatus) {
+        throw unconfirmed(operation, mutating, undefined, `unexpected success status HTTP ${Number(response.status) || 0}`);
+      }
       if (noContent) {
         if (response.status !== 204) throw unconfirmed(operation, mutating);
         return true;
       }
       let data;
-      try { data = await response.json(); } catch (error) { throw unconfirmed(operation, mutating, error); }
-      if (!data || !Array.isArray(data.data)) throw unconfirmed(operation, mutating);
+      try { data = await response.json(); }
+      catch (error) { throw unconfirmed(operation, mutating, error, 'invalid JSON response'); }
+      if (!data || !Array.isArray(data.data)) throw unconfirmed(operation, mutating, undefined, 'missing or invalid data array');
       return data;
     }
     throw new TwitchVipApiError('Twitch broadcaster authorization needs to be renewed in Diagnostics.', {
@@ -316,19 +324,27 @@ function createTwitchVipApi(options = {}) {
         status: 409, code: 'TWITCH_CHANNEL_MISMATCH', retryable: true
       });
     }
-    // user_id filtering returns every matching stream. Ambiguous or malformed
-    // data must not be treated as offline and trigger session VIP removal.
-    if (body.data.length > 1 || body.pagination?.cursor) throw unconfirmed('get_stream', false);
-    if (!body.data.length) return null;
+    // A cursor does not invalidate a verified live row for this broadcaster.
+    // Do not page through it or infer offline from an empty, paginated result:
+    // ambiguous data must not trigger session VIP removal.
+    if (body.data.length > 1) throw unconfirmed('get_stream', false, undefined, 'multiple streams for one broadcaster');
+    if (!body.data.length) {
+      if (body.pagination?.cursor) throw unconfirmed('get_stream', false, undefined, 'empty stream list with a pagination cursor');
+      return null;
+    }
     const row = body.data[0];
     const timestamp = row?.started_at;
     const rfc3339 = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
     const day = typeof timestamp === 'string' ? timestamp.slice(0, 10) : '';
     const calendarDay = new Date(`${day}T00:00:00.000Z`);
-    if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(row.id) ||
-      row.user_id !== owner || row.type !== 'live' || typeof timestamp !== 'string' || !rfc3339.test(timestamp) ||
+    if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(row.id)) {
+      throw unconfirmed('get_stream', false, undefined, 'missing or invalid stream ID');
+    }
+    if (row.user_id !== owner) throw unconfirmed('get_stream', false, undefined, 'broadcaster ID does not match');
+    if (row.type !== 'live') throw unconfirmed('get_stream', false, undefined, 'unexpected stream type');
+    if (typeof timestamp !== 'string' || !rfc3339.test(timestamp) ||
       !Number.isFinite(Date.parse(timestamp)) || !Number.isFinite(calendarDay.getTime()) || calendarDay.toISOString().slice(0, 10) !== day) {
-      throw unconfirmed('get_stream', false);
+      throw unconfirmed('get_stream', false, undefined, 'missing or invalid stream start time');
     }
     return row;
   }

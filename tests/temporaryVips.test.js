@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, normalizeSettings, rewardBody, VERIFICATION_MAX_AGE_MS, NOTICE_LIFETIME_MS, MAX_ELIGIBILITY_HISTORY } = require('../services/temporaryVips');
 const { DEFAULT_VIP_RESPONSES } = require('../services/vipResponses');
+const { createTwitchVipApi } = require('../services/twitchVipApi');
 
 const clone = (value) => value == null ? value : structuredClone(value);
 const apiError = (message, status, extra = {}) => Object.assign(new Error(message), { status, deliveryState: 'NOT_SENT', ...extra });
@@ -2064,6 +2065,89 @@ test('stream API errors never become offline evidence or revoke the current winn
   assert.equal(state.rewards[0].autoPausedReason, 'unknown');
   assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'pending');
   assert.equal(f.count('addVip'), 1);
+});
+
+test('First reopens after a failed stream check when the verified live row includes a cursor', async (t) => {
+  const f = await streamFixture();
+  t.after(() => f.manager.quiesce());
+  f.faults.getStream = () => { throw apiError('Could not read the Twitch response. Try again shortly.', 502); };
+  await f.manager.runMaintenance({ scan: false });
+  let state = await f.manager.getState();
+  assert.equal(state.session.status, 'unknown');
+  assert.equal(state.session.verified, false);
+  assert.equal(state.rewards[0].autoPausedReason, 'unknown');
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+
+  // Exercise the real stream response decoder, not the manager fixture's
+  // permissive stream stub. A valid row is still live evidence with a cursor.
+  const streamApi = createTwitchVipApi({
+    getBroadcasterId: async () => '99', getClientId: () => 'test-app',
+    getStoredAuth: async () => ({ twitchUserId: '99', accessToken: 'test-token' }),
+    fetchImpl: async () => new Response(JSON.stringify({ data: [f.stream.value], pagination: { cursor: 'IA' } }), { status: 200 }),
+    now: () => f.clock.value
+  });
+  f.api.getStream = streamApi.getStream;
+  f.clock.value += 60000;
+  await f.restart().runMaintenance({ scan: false });
+  state = await f.manager.getState();
+  assert.equal(state.session.status, 'live');
+  assert.equal(state.session.verified, true);
+  assert.equal(state.rewards[0].autoPausedReason, '');
+  assert.equal(f.rewards.get('reward1').is_paused, false);
+  assert.equal((await collectedRedemption(f, f.event('first', '11'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('second', '12'))).failureReason, 'sessionLimit');
+  assert.equal(f.count('addVip'), 1);
+  assert.deepEqual([...f.vips.keys()], ['11']);
+});
+
+test('an already-pending First request survives restart and automatically grants once after stream verification recovers', async (t) => {
+  const f = await streamFixture();
+  t.after(() => f.manager.quiesce());
+  const event = f.event('pending-first', '11');
+  f.faults.getStream = () => { throw apiError('Could not read the Twitch response. Try again shortly.', 502); };
+  const pending = await f.manager.handleRedemption(event);
+  assert.equal(pending.status, 'pending');
+  assert.match(pending.lastError, /Stream status could not be verified/);
+  assert.equal(f.count('addVip'), 0);
+  assert.equal(f.count('updateRedemption'), 0);
+  assert.equal(f.requests.get(event.id).status, 'UNFULFILLED');
+  const stored = await f.store.get('redemption', event.id);
+  assert.equal(stored.phase, undefined);
+  assert.ok(+stored.availableAt > f.clock.value);
+
+  const streamApi = createTwitchVipApi({
+    getBroadcasterId: async () => '99', getClientId: () => 'test-app',
+    getStoredAuth: async () => ({ twitchUserId: '99', accessToken: 'test-token' }),
+    fetchImpl: async () => new Response(JSON.stringify({ data: [f.stream.value], pagination: { cursor: 'IA' } }), { status: 200 }),
+    now: () => f.clock.value
+  });
+  f.api.getStream = streamApi.getStream;
+  f.clock.value += 60000;
+  // Normal maintenance recovers the stored receipt, without another viewer
+  // redeem, manual retry, or a reward queue rescan creating it again.
+  await f.restart().runMaintenance({ scan: false });
+  const recovered = await f.store.get('redemption', event.id);
+  assert.equal(recovered.status, 'fulfilled');
+  assert.equal(recovered.id, stored.id);
+  assert.equal(+recovered.createdAt, +stored.createdAt);
+  assert.equal(+recovered.redeemedAt, +stored.redeemedAt);
+  assert.equal(f.requests.get(event.id).status, 'FULFILLED');
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('addVip'), 1);
+  assert.deepEqual(f.calls.filter(([method]) => method === 'updateRedemption').map((call) => call[3]), ['FULFILLED']);
+  const grant = await f.store.get('grant', '11');
+  assert.equal(grant.vipType, 'stream_session');
+  assert.equal(grant.sessionId, (await f.store.get('session', 'current')).sessionId);
+
+  // Duplicate webhook delivery and a moderator retry after completion must
+  // reconcile the same operation, without granting or settling it again.
+  assert.equal((await f.manager.handleRedemption(event)).status, 'fulfilled');
+  assert.equal((await f.manager.retryRedemption(event.id)).operation.status, 'fulfilled');
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.list('redemption')).length, 1);
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('updateRedemption'), 1);
+  assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
 });
 
 test('restart detects a missed stream transition and removes only its old session winner', async () => {
