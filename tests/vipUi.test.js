@@ -89,6 +89,7 @@ async function fixture(t, supplied = {}) {
   const calls = [];
   let response = { success: true, grant: { message: 'VIP action remains pending. Check the result.' } };
   let responseStatus = 200;
+  let diagnosticsOpens = 0;
   const previous = { document: global.document, window: global.window, fetch: global.fetch };
   global.document = { hidden: false, querySelectorAll: (selector) => selector === '#vipPanel [data-vip-write]' ? generatedButtons : [] };
   global.window = { confirm: () => true, dispatchEvent() {} };
@@ -100,7 +101,7 @@ async function fixture(t, supplied = {}) {
     return new Response(JSON.stringify(url === '/vips/boosters' ? structuredClone(boosters) : { success: true, state: structuredClone(state) }));
   };
   const { initVipsSection } = await uiModule;
-  const ui = initVipsSection({ $, esc: escapeHtml, onOpenConnections() {} });
+  const ui = initVipsSection({ $, esc: escapeHtml, onOpenDiagnostics() { diagnosticsOpens += 1; } });
   t.after(() => {
     ui.onVisibilityChange(false);
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete global[key]; else global[key] = value; }
@@ -112,10 +113,37 @@ async function fixture(t, supplied = {}) {
     await $('vipPanel').emit('click', { target: button });
   };
   const openBoosters = async () => { await $('vipBoostersTab').emit('click'); await until(() => !$('vipBoosterSaveSettingsBtn').disabled && !$('vipBoosterSyncBtn').disabled); };
-  return { $, ui, state, boosters, calls, action, clickAction, openBoosters, setResponse: (value, status = 200) => { response = value; responseStatus = status; } };
+  return { $, ui, state, boosters, calls, action, clickAction, openBoosters, diagnosticsOpens: () => diagnosticsOpens, setResponse: (value, status = 200) => { response = value; responseStatus = status; } };
 }
 
 test('VIP UI permanent rewards and recovery controls', async (t) => {
+  await t.test('authorization help appears only when needed and opens Diagnostics without changing VIPs', async (t) => {
+    const f = await fixture(t);
+    assert.equal(f.$('vipAuthorizationNotice').hidden, true);
+    assert.equal(f.$('vipAuthorizationMessage').textContent, '');
+    assert.equal(html.includes('id="vipConnectionStatus"'), false);
+    assert.equal(html.includes('id="vipConnectionsBtn"'), false);
+    f.state.authorization = { ready: false, authorized: false, stored: true, canManageVips: false, canManageRewards: false,
+      error: 'Reconnect the broadcaster in Diagnostics.' };
+    f.state.errors = [{ message: 'Stream verification is unavailable.' }];
+    await f.ui.refresh();
+    assert.equal(f.$('vipAuthorizationNotice').hidden, false);
+    assert.equal(f.$('vipAuthorizationMessage').textContent, f.state.authorization.error);
+    assert.equal(f.$('vipGrantBtn').disabled, true);
+    assert.equal(f.$('vipCreateRewardBtn').disabled, true);
+    assert.equal(f.$('vipStateErrors').hidden, false);
+    await f.$('vipDiagnosticsBtn').emit('click');
+    assert.equal(f.diagnosticsOpens(), 1);
+    assert.deepEqual(f.calls, []);
+    f.state.authorization = { ready: true, authorized: true, canManageVips: true, canManageRewards: true };
+    f.state.errors = [];
+    await f.ui.refresh();
+    assert.equal(f.$('vipAuthorizationNotice').hidden, true);
+    assert.equal(f.$('vipAuthorizationMessage').textContent, '');
+    assert.equal(f.$('vipStateErrors').hidden, true);
+    assert.equal(f.$('vipGrantBtn').disabled, false);
+  });
+
   await t.test('Permanent VIP creation hides duration and sends no expiry fields, preserving custom copy', async (t) => {
     const f = await fixture(t);
     await f.$('vipCreateRewardBtn').emit('click');
@@ -385,7 +413,7 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert.equal(f.$('vipSessionCount').textContent, 1); assert.equal(f.$('vipManagedCount').textContent, 0);
     assert.match(f.$('vipMembersBody').innerHTML, /Stream Session VIP/); assert.match(f.$('vipMembersBody').innerHTML, /Reconnect grace ends/);
     assert(!f.action('extend', 'session-viewer')); assert(f.action('permanent', 'session-viewer'));
-    assert.match(f.$('vipRewardList').innerHTML, /1 of 1 successful VIPs/);
+    assert.match(f.$('vipRewardList').innerHTML, /1 of 1 redeemed/);
     assert.match(f.$('vipRewardList').innerHTML, /Automatically paused while the stream is offline/);
     assert.match(f.$('vipRewardList').innerHTML, /manual pause is also active/);
     assert.match(f.$('vipRedemptionsBody').innerHTML, /Stream session eligibility/);

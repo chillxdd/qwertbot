@@ -58,7 +58,7 @@ const REDEMPTION_LABELS = {
   external_fulfilled: 'Fulfilled outside QwertBot'
 };
 
-export function initVipsSection({ $, esc, onOpenConnections }) {
+export function initVipsSection({ $, esc, onOpenDiagnostics }) {
   let state = null;
   let visible = false;
   let refreshTimer = null;
@@ -366,7 +366,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       ? connection.ready ? 'Booster VIP synchronization is enabled. The status below reflects the latest checks. Unknown or failed checks do not prove a boost ended.' : 'Booster VIP synchronization is enabled but the Discord connection needs attention. Existing eligibility is not treated as ended merely because a check failed.'
       : 'Booster VIP synchronization is off. Booster benefits end after the removal grace period; other VIP benefits remain.';
     if (boosterState.lastError) $('vipBoosterGlobalStatus').textContent += ` ${boosterState.lastError}`;
-    $('vipBoosterUpdatedAt').textContent = `Last sync: ${date(boosterState.lastSyncAt)}. Fallback check interval: ${settings.syncIntervalMinutes ?? 10} minutes. Refreshing this view does not send chat messages.`;
+    $('vipBoosterUpdatedAt').textContent = `Last sync: ${date(boosterState.lastSyncAt)}`;
     renderBoosterSettings();
     renderBoosterMembers();
     applyControls();
@@ -546,15 +546,9 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
 
   function renderAuthorization() {
     const auth = state?.authorization || {};
-    const status = $('vipConnectionStatus');
-    status.textContent = auth.ready ? 'READY' : auth.stored ? 'PERMISSIONS NEEDED' : 'CONNECT BROADCASTER';
-    status.className = `value ${auth.ready ? 'good' : 'warn'}`;
-    const parts = [];
-    if (auth.username) parts.push(`Broadcaster: ${auth.username}`);
-    if (auth.ready) parts.push('VIP assignments and channel point rewards are connected.');
-    else parts.push(auth.error || 'Authorize the broadcaster in Diagnostics to manage VIPs and refund failed redemptions.');
-    if (auth.missingScopes?.length) parts.push(`Missing permissions: ${auth.missingScopes.join(', ')}`);
-    $('vipConnectionDetail').textContent = parts.join(' · ');
+    $('vipAuthorizationNotice').hidden = auth.ready === true;
+    $('vipAuthorizationMessage').textContent = auth.ready ? ''
+      : auth.error || 'Connect the broadcaster in Diagnostics to manage VIPs and rewards.';
     const errors = Array.isArray(state?.errors) ? state.errors : [];
     $('vipStateErrors').hidden = !errors.length;
     $('vipStateErrors').textContent = errors.map((item) => typeof item === 'string' ? item : item?.message || item?.error || 'A VIP status check failed.').join(' ');
@@ -567,12 +561,12 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $('vipSessionStatus').textContent = labels[status] || 'STATUS UNKNOWN';
     $('vipSessionStatus').className = `value ${status === 'live' ? 'good' : status === 'grace' ? 'warn' : ''}`;
     $('vipSessionDetail').textContent = status === 'live'
-      ? `Session started ${date(session.startedAt)}. Stream Session VIPs last until this session ends.`
+      ? `Started ${date(session.startedAt)}.`
       : status === 'grace' ? `Offline since ${date(session.offlineAt)}. A reconnect before ${date(session.graceEndsAt)} keeps the same session and VIP quota.`
         : status === 'ended' ? `Last session ended ${date(session.endedAt || session.graceEndsAt)}. Session VIP removals are processed automatically.`
-          : status === 'offline' ? 'Stream Session rewards become available when the next live session is confirmed.' : 'The current stream session could not be verified. Check the connection and refresh.';
+          : status === 'offline' ? 'Waiting for the next stream.' : 'Stream status is unverified. Check the error above.';
     const grace = Number(state?.settings?.reconnectGraceMinutes ?? 5);
-    $('vipSessionGraceDetail').textContent = `Disconnect grace: ${grace} ${grace === 1 ? 'minute' : 'minutes'}. Configure it in Responses & Settings.`;
+    $('vipSessionGraceDetail').textContent = `Disconnect grace: ${grace} ${grace === 1 ? 'minute' : 'minutes'}. Reconnects within this time keep the session, VIPs, and quota. Change it in Responses & Settings.`;
   }
 
   function sessionExpiry(item) {
@@ -629,19 +623,19 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       if (Number(item.maxPerStream) > 0 && !session) limits.push(`${Number(item.maxPerStream).toLocaleString()} per stream`);
       if (Number(item.maxPerUserPerStream) > 0) limits.push(`${Number(item.maxPerUserPerStream).toLocaleString()} per viewer per Twitch stream`);
       const repeatHelp = vipType(item) === 'permanent'
-        ? 'Redeem only without an active VIP. Existing VIPs are refunded. Permanent VIP has no automatic expiry and can still be removed manually.'
-        : session ? 'Lasts until this stream session ends after disconnect grace. Viewers with an active VIP are refunded.'
-          : 'Viewers must wait for their current VIP to expire before redeeming another VIP reward. Attempts while VIP is active are refunded.';
+        ? 'No automatic expiry. Viewers with active VIP are refunded.'
+        : session ? 'Until this session ends after disconnect grace. Viewers with active VIP are refunded.'
+          : 'Starts when VIP is granted. Viewers with active VIP are refunded.';
       const effective = item.effectiveResponses || (responseMode(item) === 'inherit' ? sharedResponses() : item.responses);
       const responsesOn = sharedResponses().enabled !== false && effective?.enabled === true;
       const responseCount = RESPONSE_FIELDS.filter(([key]) => String(effective?.[key] || '').trim()).length;
       const responseSummary = configured ? `<div class="detail">Chat responses: ${responseMode(item) === 'inherit' ? 'Shared' : 'Custom'} · ${responsesOn ? `${responseCount} of ${RESPONSE_FIELDS.length} outcomes enabled` : 'Off'}</div>` : '';
-      const quota = session && configured ? `<div class="detail">This session: ${esc(Number(item.sessionSuccessful || 0).toLocaleString())}${Number(item.maxPerStream) > 0 ? ` of ${esc(Number(item.maxPerStream).toLocaleString())}` : ''} successful VIPs${Number(item.maxPerStream) > 0 ? '' : ' · No session limit'}${Number(item.sessionReserved) > 0 ? ` · ${esc(Number(item.sessionReserved).toLocaleString())} reserved while requests resolve` : ''}</div>` : '';
+      const quota = session && configured ? `<div class="vip-session-quota"><span class="help-title" tabindex="0" role="button" data-help="Counts VIPs granted in this session. Refunded attempts without a grant do not count. Removing a granted VIP does not reopen its place." aria-label="Session quota help">This session</span>: <strong>${esc(Number(item.sessionSuccessful || 0).toLocaleString())}${Number(item.maxPerStream) > 0 ? ` of ${esc(Number(item.maxPerStream).toLocaleString())}` : ''} redeemed</strong>${Number(item.maxPerStream) > 0 ? '' : ' · No session limit'}${Number(item.sessionReserved) > 0 ? ` · ${esc(Number(item.sessionReserved).toLocaleString())} pending` : ''}</div>` : '';
       const autoReason = ['offline', 'not_live'].includes(item.autoPausedReason) ? 'Automatically paused while the stream is offline. It can resume when a live session is confirmed.'
         : ['session_limit', 'quota', 'session_full'].includes(item.autoPausedReason) ? 'Automatically paused because this session’s VIP quota is full or reserved by a request that is still resolving.'
           : autoPaused ? 'Automatically paused while session eligibility is checked.' : '';
-      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · ${esc(configured ? entitlement(item) : 'VIP type not configured')}</div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, manuallyPaused ? 'Remove manual pause' : 'Pause manually') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">This reward belongs to QwertBot but has no VIP settings saved. Configure it before enabling VIP automation.</p>' : `<div class="detail">${esc(repeatHelp)}</div>`}${quota}${autoReason ? `<div class="detail warn">${esc(autoReason)}${manuallyPaused ? ' A manual pause is also active.' : ''}</div>` : ''}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
-    }).join('') || '<div class="vip-empty">No QwertBot rewards yet. Create a VIP reward, or use the First! preset to review its settings before creating it.</div>';
+      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · <span class="help-title" tabindex="0" role="button" data-help="${esc(repeatHelp)}">${esc(configured ? entitlement(item) : 'VIP type not configured')}</span></div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, manuallyPaused ? 'Remove manual pause' : 'Pause manually') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">Configure this reward’s VIP settings to enable automation.</p>' : ''}${quota}${autoReason ? `<div class="detail warn">${esc(autoReason)}${manuallyPaused ? ' A manual pause is also active.' : ''}</div>` : ''}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
+    }).join('') || '<div class="vip-empty">No VIP rewards yet.</div>';
   }
 
   function renderRedemptions() {
@@ -678,7 +672,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
       if (current) $('vipConfirmEvidence').innerHTML = recoveryMarkup(current);
       else $('vipConfirmEvidence').textContent = 'This request is no longer in the current history. Close this dialog and check the refreshed list.';
     }
-    $('vipUpdatedAt').textContent = `Updated ${date(state?.updatedAt || new Date())}. Refreshes every 30 seconds while open.`;
+    $('vipUpdatedAt').textContent = `Updated ${date(state?.updatedAt || new Date())}`;
     applyControls();
   }
 
@@ -748,13 +742,12 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
     $(`${prefix}Amount`).required = timed;
     $(`${prefix}Help`).textContent = permanent
       ? 'Permanent VIP has no automatic expiry. It can still be removed manually.'
-      : session ? reward ? 'Lasts until this stream session ends after disconnect grace. Brief reconnects stay in the same session.'
+      : session ? reward ? 'Until this stream session ends after disconnect grace. Brief reconnects keep the session and quota. First waits two seconds to compare redemption times; an assigned VIP keeps its place even if later removed.'
         : 'QwertBot will check Twitch before granting Stream Session VIP. A confirmed live stream is required. VIP lasts until that session ends after disconnect grace.'
       : reward ? '1 minute to 365 days. Time starts when VIP is assigned. Viewers must wait for it to expire before redeeming another VIP reward.'
         : 'Choose from 1 minute to 365 days. A day is exactly 24 hours.';
     if (!reward) $('vipSaveDurationBtn').textContent = extendingUserId ? 'Extend VIP' : session ? 'Check stream & grant VIP' : 'Grant VIP';
     if (reward) {
-      $('vipRewardSessionNotice').hidden = !session;
       $('vipRewardMaxPerStreamLabel').textContent = session ? 'Successful VIPs per session' : 'Maximum per stream';
       $('vipRewardLimitsHelp').textContent = session
         ? 'QwertBot counts successful VIP grants in the same stream session. Refunded attempts that never granted VIP do not use a place. A granted VIP still counts if removed later. Requests being resolved can reserve a place. Brief reconnects keep the quota. Use 0 for no limit.'
@@ -1061,7 +1054,7 @@ export function initVipsSection({ $, esc, onOpenConnections }) {
   $('vipFirstPresetBtn').onclick = () => openReward(null, { first: true });
   $('vipGrantBtn').onclick = () => openDuration();
   $('vipRefreshBtn').onclick = () => void (activeView === 'boosters' ? reloadBoostersAndVips() : refresh({ announce: true })).catch(() => {});
-  $('vipConnectionsBtn').onclick = () => onOpenConnections?.();
+  $('vipDiagnosticsBtn').onclick = () => onOpenDiagnostics?.();
   $('vipSearch').oninput = () => { renderMembers(); applyControls(); };
   $('vipMemberFilter').onchange = () => { renderMembers(); applyControls(); };
   $('vipRedemptionFilter').onchange = () => { renderRedemptions(); applyControls(); };

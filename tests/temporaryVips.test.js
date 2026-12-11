@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, normalizeSettings, rewardBody, VERIFICATION_MAX_AGE_MS, NOTICE_LIFETIME_MS, MAX_ELIGIBILITY_HISTORY } = require('../services/temporaryVips');
 const { DEFAULT_VIP_RESPONSES } = require('../services/vipResponses');
 const { createTwitchVipApi } = require('../services/twitchVipApi');
+const legacyClaimedFirst = require('./fixtures/v37.9.1-first-claimed.json');
 
 const clone = (value) => value == null ? value : structuredClone(value);
 const apiError = (message, status, extra = {}) => Object.assign(new Error(message), { status, deliveryState: 'NOT_SENT', ...extra });
@@ -141,6 +142,33 @@ async function streamFixture(options = {}) {
   const f = await fixture({ ...options, duration: { vipType: 'stream_session', durationAmount: null, durationUnit: null, durationSeconds: null } });
   f.live();
   return f;
+}
+async function deployedLegacyFirst(downtimeMs = 90000) {
+  // This fixture was produced by the actual v37.9.1 manager and serialized
+  // before the refactor. Restore BSON dates, not prior-process object references.
+  const saved = JSON.parse(JSON.stringify(legacyClaimedFirst), (_key, value) =>
+    value && typeof value === 'object' && Object.keys(value).length === 1 && typeof value.$date === 'string'
+      ? new Date(value.$date) : value);
+  const f = await fixture();
+  f.clock.value = saved.clock + downtimeMs;
+  f.stream.value = saved.stream;
+  for (const [map, entries] of [[f.store.docs, saved.documents], [f.vips, saved.twitchVips],
+    [f.rewards, saved.twitchRewards], [f.requests, saved.twitchRequests]]) {
+    map.clear();
+    for (const [key, value] of entries) map.set(key, value);
+  }
+  const upstream = f.api.getStream;
+  const streamApi = createTwitchVipApi({
+    getBroadcasterId: async () => '99', getClientId: () => 'test-app',
+    getStoredAuth: async () => ({ twitchUserId: '99', accessToken: 'test-token' }),
+    fetchImpl: async () => {
+      const live = await upstream();
+      return new Response(JSON.stringify({ data: live ? [live] : [], pagination: live ? { cursor: 'IA' } : {} }), { status: 200 });
+    },
+    now: () => f.clock.value
+  });
+  f.api.getStream = streamApi.getStream;
+  return { ...f, legacy: saved.expected };
 }
 // Lifecycle tests explicitly wait out First's real collection gate. Race tests
 // below call the raw APIs and drive the clock themselves so no ordering is hidden.
@@ -2148,6 +2176,114 @@ test('an already-pending First request survives restart and automatically grants
   assert.equal(f.count('addVip'), 1);
   assert.equal(f.count('updateRedemption'), 1);
   assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
+});
+
+test('deploying from serialized v37.9.1 state retains the current First winner, session, and full quota', async (t) => {
+  for (const downtimeMs of [90000, 3600000]) {
+    const f = await deployedLegacyFirst(downtimeMs);
+    t.after(() => f.manager.stop());
+    const savedGrant = await f.store.get('grant', f.legacy.winner);
+    const savedQuota = await f.store.get('session_quota', `${f.legacy.sessionId}:reward1`);
+    const savedReceipt = await f.store.get('redemption', f.legacy.redemptionId);
+    const savedSession = await f.store.get('session', 'current');
+    assert.ok(savedGrant.grantedAt instanceof Date, 'the fixture restores persisted date types');
+    assert.equal(f.count('addVip'), 0);
+    await f.manager.start();
+    await drainScheduledWork();
+    assert.ok(f.count('getStream') > 0, 'startup must verify the live stream rather than only display the saved snapshot');
+    assert.equal(+(await f.store.get('session_monitor', 'current')).lastSuccessAt, f.clock.value);
+    const state = await f.manager.getState();
+    assert.equal(state.session.status, 'live');
+    assert.equal(state.session.verified, true);
+    assert.equal(state.session.sessionId, f.legacy.sessionId);
+    assert.equal(state.rewards[0].maxPerStream, 1);
+    assert.equal(state.rewards[0].sessionSuccessful, 1);
+    assert.equal(state.rewards[0].sessionReserved, 0);
+    assert.equal(state.rewards[0].autoPausedReason, 'session_limit');
+    assert.equal(f.rewards.get('reward1').is_paused, true);
+    assert.equal(f.vips.has(f.legacy.winner), true);
+    assert.deepEqual(await f.store.get('grant', f.legacy.winner), savedGrant);
+    assert.deepEqual(await f.store.get('session_quota', `${f.legacy.sessionId}:reward1`), savedQuota);
+    assert.deepEqual(await f.store.get('redemption', f.legacy.redemptionId), savedReceipt);
+    assert.deepEqual((await f.store.get('session', 'current')).segments, savedSession.segments);
+    assert.equal(f.count('addVip'), 0);
+    assert.equal(f.count('removeVip'), 0);
+    assert.equal(f.count('updateRedemption'), 0);
+
+    // Even an old webhook and a new request cannot reuse the occupied slot.
+    const duplicate = { ...f.requests.get(f.legacy.redemptionId), status: 'UNFULFILLED' };
+    assert.equal((await f.manager.handleRedemption(duplicate)).status, 'fulfilled');
+    const late = await collectedRedemption(f, f.event('after-deploy', '12'));
+    assert.equal(late.status, 'refunded');
+    assert.equal(late.failureReason, 'sessionLimit');
+    assert.equal(f.requests.get('after-deploy').status, 'CANCELED');
+    assert.equal(f.count('addVip'), 0);
+    assert.equal(f.count('removeVip'), 0);
+    assert.deepEqual([...f.vips.keys()], [f.legacy.winner]);
+    assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
+    const beforeStop = clone([...f.store.docs]);
+    await f.manager.stop();
+    assert.deepEqual([...f.store.docs], beforeStop, 'graceful shutdown leaves the saved session and quota intact');
+  }
+});
+
+test('an unavailable stream check after deployment preserves the legacy winner and quota until verification recovers', async (t) => {
+  const f = await deployedLegacyFirst(3600000);
+  t.after(() => f.manager.stop());
+  f.faults.getStream = () => { throw apiError('Twitch unavailable', 503); };
+  await f.manager.start();
+  await drainScheduledWork();
+  const unknown = await f.manager.getState();
+  assert.equal(unknown.session.status, 'unknown');
+  assert.equal(unknown.session.sessionId, f.legacy.sessionId);
+  assert.equal(unknown.session.lastKnownStatus, 'live');
+  assert.equal(unknown.rewards[0].sessionSuccessful, 1);
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  assert.equal((await f.store.get('grant', f.legacy.winner)).status, 'active');
+  assert.equal(f.vips.has(f.legacy.winner), true);
+  assert.equal(f.count('addVip') + f.count('removeVip') + f.count('updateRedemption'), 0);
+  delete f.faults.getStream;
+  f.clock.value += 60000;
+  await f.manager.runMaintenance({ scan: false });
+  const recovered = await f.manager.getState();
+  assert.equal(recovered.session.status, 'live');
+  assert.equal(recovered.session.sessionId, f.legacy.sessionId);
+  assert.equal(recovered.rewards[0].sessionSuccessful, 1);
+  assert.equal(recovered.rewards[0].autoPausedReason, 'session_limit');
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  assert.equal(f.count('addVip') + f.count('removeVip') + f.count('updateRedemption'), 0);
+});
+
+test('a legacy First winner still expires after a confirmed stream end and the following stream gets a new quota', async (t) => {
+  const f = await deployedLegacyFirst();
+  t.after(() => f.manager.stop());
+  await f.manager.start();
+  await drainScheduledWork();
+  f.clock.value += 60000;
+  f.offline();
+  await f.manager.runMaintenance({ scan: false });
+  const grace = await f.store.get('session', 'current');
+  assert.equal(grace.status, 'grace');
+  assert.equal(grace.sessionId, f.legacy.sessionId);
+  assert.equal(f.vips.has(f.legacy.winner), true);
+  assert.equal(f.count('removeVip'), 0);
+  f.clock.value = +new Date(grace.graceEndsAt);
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.vips.has(f.legacy.winner), false);
+  assert.equal(f.count('removeVip'), 1);
+  assert.equal((await f.store.get('grant', f.legacy.winner)).status, 'expired');
+  assert.equal((await f.store.get('session', 'current')).status, 'ended');
+  assert.equal((await f.store.get('redemption', f.legacy.redemptionId)).status, 'fulfilled');
+  f.clock.value += 60000;
+  f.live('next-stream', f.clock.value);
+  await f.manager.runMaintenance({ scan: false });
+  const next = await f.manager.getState();
+  assert.notEqual(next.session.sessionId, f.legacy.sessionId);
+  assert.equal(next.rewards[0].sessionSuccessful, 0);
+  assert.equal(f.rewards.get('reward1').is_paused, false);
+  assert.equal((await collectedRedemption(f, f.event('next-stream-first', '12'))).status, 'fulfilled');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal((await f.store.get('session_quota', `${f.legacy.sessionId}:reward1`)).entries[0].status, 'successful');
 });
 
 test('restart detects a missed stream transition and removes only its old session winner', async () => {

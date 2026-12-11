@@ -1,14 +1,12 @@
 'use strict';
 
-const { isVipResponseCommand } = require('./vipResponses');
+const { cleanText, isVipResponseCommand, finalizeMessage } = require('./vipResponseText');
 const BOOSTER_RESPONSE_TOKENS = Object.freeze(['user', 'display_name', 'discord_user', 'server']);
 const DEFAULT_BOOSTER_RESPONSES = Object.freeze({ enabled: false,
   granted: '{user} now has VIP while boosting the Discord server. Thank you for the support!',
   removed: "{user}'s Booster VIP has ended." });
 const invalid = (message) => Object.assign(new Error(message), { status: 400, code: 'BOOSTER_VALIDATION_ERROR' });
-const clean = (value) => String(value || '').replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
-  .replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ').replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, '')
-  .replace(/\s+/gu, ' ').trim();
+const clean = (value) => cleanText(String(value || ''));
 function validateBoosterResponses(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid('Booster responses must be a JSON object.');
   const out = {};
@@ -39,7 +37,6 @@ function renderBoosterResponse(config, outcome, values = {}) {
   const variables = { user, display_name: clean(values.display_name) || user,
     discord_user: clean(values.discord_user) || 'Discord member', server: clean(values.server) || 'the Discord server' };
   const message = clean(template.replace(/\{([^{}]*)\}/gu, (_match, token) => variables[token]));
-  if (!message || isVipResponseCommand(message)) return '';
-  return Array.from(message).length <= 500 ? message : `${Array.from(message).slice(0, 499).join('').trimEnd()}…`;
+  return finalizeMessage(message, 500);
 }
 module.exports = { BOOSTER_RESPONSE_TOKENS, DEFAULT_BOOSTER_RESPONSES, validateBoosterResponses, renderBoosterResponse };

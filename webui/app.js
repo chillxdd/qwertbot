@@ -14,6 +14,9 @@ import { initYoutubeSection } from './sections/youtube.js';
 import { initAdvancedFiltersSection } from './sections/advancedFilters.js';
 import { initDiscordPresenceSection } from './sections/discordPresence.js';
 import { initVipsSection } from './sections/vips.js';
+import { initTitleHelp } from './titleHelp.js';
+
+initTitleHelp();
 
 let loggedIn = false;
 let config = { channelName: 'generalqwert', maxStreamLoreLength: 12000 };
@@ -60,7 +63,7 @@ const automation = initAutomationSection({ $, postJson });
 const oauth = initOauthSection({ $, postJson });
 const renderLogs = initRenderLogsSection({ $, postJson });
 const youtube = initYoutubeSection({ $, esc, postJson, advancedFilters });
-const vips = initVipsSection({ $, esc, onOpenConnections: () => showPlatform('diagnostics', 'oauthTab') });
+const vips = initVipsSection({ $, esc, onOpenDiagnostics: () => showPlatform('diagnostics', 'oauthTab') });
 void messaging;
 const reliability = initReliabilitySection({ $, postJson, isLoggedIn: () => loggedIn, onResolved: () => status() });
 let statusLoading = false;

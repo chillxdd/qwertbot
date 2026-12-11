@@ -1,5 +1,7 @@
 'use strict';
 
+const { cleanText, isVipResponseCommand, finalizeMessage, readableSeconds: formatSeconds, utcDateText } = require('./vipResponseText');
+
 // Response settings belong to a reward. The lifecycle snapshots them on each
 // new receipt and decides when a notice is eligible; this module never sends.
 const MAX_VIP_RESPONSE_LENGTH = 500;
@@ -33,19 +35,6 @@ function plainObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
-}
-function cleanText(value) {
-  return value
-    // Replace lone surrogates without breaking emoji or other valid pairs.
-    .replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
-    .replace(/[\u0000-\u001F\u007F-\u009F]+/gu, ' ')
-    .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu, '')
-    .replace(/\s+/gu, ' ').trim();
-}
-function isVipResponseCommand(value) {
-  // Twitch's slash commands and IRC-style dot commands must never be emitted
-  // through a configurable response. Ordinary sentence punctuation is fine.
-  return /^(?:\/|\.[A-Za-z])/u.test(value);
 }
 function normalizeTemplate(value, field) {
   if (typeof value !== 'string') throw invalid(`VIP response ${field} must be text. Leave it blank to silence this outcome.`);
@@ -100,25 +89,9 @@ function selectVipResponseOutcome(op) {
   return null;
 }
 
-function readableSeconds(value, fallback) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback;
-  let seconds = Math.floor(value);
-  if (seconds === 0) return '0 seconds';
-  const parts = [];
-  for (const [name, unit] of [['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]]) {
-    const amount = Math.floor(seconds / unit);
-    seconds %= unit;
-    if (amount) parts.push(`${amount} ${name}${amount === 1 ? '' : 's'}`);
-    if (parts.length === 2) break;
-  }
-  return parts.join(' ');
-}
+function readableSeconds(value, fallback) { return formatSeconds(value, { fallback }); }
 function expiryText(value, permanent) {
-  if (permanent) return 'no automatic expiry';
-  if (!(typeof value === 'string' || value instanceof Date || typeof value === 'number') || value === '') return 'not available';
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return 'not available';
-  return date.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/u, ' UTC');
+  return permanent ? 'no automatic expiry' : utcDateText(value, 'not available');
 }
 function reasonText(outcome, failureReason) {
   // Never interpolate an exception, HTTP response, token, or arbitrary error
@@ -171,10 +144,7 @@ function renderVipResponse(config, outcome, variables = {}) {
   const values = templateVariables(outcome, plainObject(variables) ? variables : {});
   // One replacement pass: braces in a viewer name or reward title stay literal.
   const message = cleanText(template.replace(/\{([^{}]*)\}/gu, (_match, name) => values[name]));
-  if (!message || isVipResponseCommand(message)) return '';
-  const characters = Array.from(message);
-  return characters.length <= MAX_VIP_RESPONSE_LENGTH ? message
-    : `${characters.slice(0, MAX_VIP_RESPONSE_LENGTH - 1).join('').trimEnd()}\u2026`;
+  return finalizeMessage(message, MAX_VIP_RESPONSE_LENGTH);
 }
 
 module.exports = {

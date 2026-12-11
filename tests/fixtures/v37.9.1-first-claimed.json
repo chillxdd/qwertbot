@@ -1,0 +1,317 @@
+{
+  "producer": "QwertBot v37.9.1, generated with its unmodified production manager",
+  "baselineArchiveSha256": "4154d89e7a3fe32880d04323aa9c34076cee0da3add4a5513accdca3c7b7d3df",
+  "managerSha256": "dc27d38e5a73c2d6af7a8c4b7d3857ff889eed8d0fd86b0981caefd711002e7a",
+  "clock": 1796817602000,
+  "stream": {
+    "id": "100",
+    "user_id": "99",
+    "type": "live",
+    "started_at": "2026-12-09T11:59:59.000Z"
+  },
+  "documents": [
+    [
+      "reward:reward1",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "rewardId": "reward1",
+        "broadcasterId": "99",
+        "title": "First!",
+        "cost": 50000,
+        "prompt": "",
+        "enabled": true,
+        "paused": false,
+        "maxPerStream": 1,
+        "vipType": "stream_session",
+        "durationAmount": null,
+        "durationUnit": null,
+        "durationSeconds": null,
+        "id": "reward1",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "autoPausedReason": "session_limit",
+        "autoPausePending": false,
+        "lastAppliedPaused": true,
+        "autoPauseError": ""
+      }
+    ],
+    [
+      "redemption:first-legacy-winner",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "source": "redemption",
+        "rewardId": "reward1",
+        "rewardTitle": "First!",
+        "broadcasterId": "99",
+        "rewardCost": 50000,
+        "userId": "11",
+        "username": "viewer11",
+        "displayName": "Viewer11",
+        "vipType": "stream_session",
+        "durationAmount": null,
+        "durationUnit": null,
+        "durationSeconds": null,
+        "sessionQuotaLimit": 1,
+        "eligibilityAtRedemption": null,
+        "responseSnapshot": {
+          "enabled": false,
+          "success": "@{user}, you now have {vip_type} ({duration})!",
+          "alreadyTemporary": "@{user}, you had active Temporary VIP when this request was checked ({remaining} remaining then). Please wait for it to expire before redeeming VIP again. Your points were refunded.",
+          "alreadySession": "@{user}, you had Stream Session VIP when this request was checked. Please wait for that stream session to end before redeeming VIP again. Your points were refunded.",
+          "alreadyPermanent": "@{user}, you already had Permanent VIP when this request was checked. Your points were refunded.",
+          "failed": "@{user}, your VIP request could not be completed. Your points were refunded.",
+          "review": "@{user}, your VIP request needs moderator review. Its result has not been confirmed yet.",
+          "refundPending": "@{user}, your VIP request is awaiting refund confirmation. A moderator may need to review it."
+        },
+        "responseCheckPending": false,
+        "status": "fulfilled",
+        "twitchStatus": "FULFILLED",
+        "redeemedAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "redeemedAtRaw": "2026-12-09T12:00:00.000Z",
+        "redeemedAtOrder": "2026-12-09T12:00:00.",
+        "attempts": 0,
+        "availableAt": null,
+        "lastError": "",
+        "id": "first-legacy-winner",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "firstCollectionId": "first-legacy-winner",
+        "firstCollectionEndsAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "firstWaitingFor": "",
+        "recoveryGuard": null,
+        "responseOutcomeAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "phase": "applied",
+        "mode": "add",
+        "plannedExpiresAt": null,
+        "previousExpiresAt": null,
+        "previousVipType": null,
+        "baseRevision": 0,
+        "baseGrantLastOperationId": "",
+        "grantedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "sessionId": "100:1796817600000:1",
+        "sessionStartedAt": {
+          "$date": "2026-12-09T11:59:59.000Z"
+        },
+        "sessionStreamId": "100",
+        "quotaReleased": false,
+        "attemptedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "confirmedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "applied": true,
+        "completedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        }
+      }
+    ],
+    [
+      "session:current",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "sessionId": "100:1796817600000:1",
+        "generation": 1,
+        "status": "live",
+        "streamId": "100",
+        "startedAt": {
+          "$date": "2026-12-09T11:59:59.000Z"
+        },
+        "segments": [
+          {
+            "streamId": "100",
+            "startedAt": {
+              "$date": "2026-12-09T11:59:59.000Z"
+            },
+            "endedAt": null
+          }
+        ],
+        "lastLiveAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "lastCheckedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "offlineAt": null,
+        "graceEndsAt": null,
+        "endedAt": null,
+        "broadcasterId": "99",
+        "id": "current",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        }
+      }
+    ],
+    [
+      "session_monitor:current",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "verified": true,
+        "lastAttemptAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "lastSuccessAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "retryAt": null,
+        "lastError": "",
+        "id": "current",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        }
+      }
+    ],
+    [
+      "session_quota:100:1796817600000:1:reward1",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "sessionId": "100:1796817600000:1",
+        "rewardId": "reward1",
+        "entries": [
+          {
+            "redemptionId": "first-legacy-winner",
+            "userId": "11",
+            "status": "successful",
+            "reservedAt": {
+              "$date": "2026-12-09T12:00:02.000Z"
+            },
+            "confirmedAt": {
+              "$date": "2026-12-09T12:00:02.000Z"
+            }
+          }
+        ],
+        "collectionId": "first-legacy-winner",
+        "collectionOpenedAt": {
+          "$date": "2026-12-09T12:00:00.000Z"
+        },
+        "collectionEndsAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "collectionClosedAt": null,
+        "id": "100:1796817600000:1:reward1",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        }
+      }
+    ],
+    [
+      "grant:11",
+      {
+        "createdAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "userId": "11",
+        "username": "viewer11",
+        "displayName": "Viewer11",
+        "broadcasterId": "99",
+        "managed": true,
+        "vipType": "stream_session",
+        "origin": "qwertbot",
+        "status": "active",
+        "expiresAt": null,
+        "sessionId": "100:1796817600000:1",
+        "sessionStartedAt": {
+          "$date": "2026-12-09T11:59:59.000Z"
+        },
+        "sessionStreamId": "100",
+        "sessionEndedAt": null,
+        "baseEntitlementEnded": false,
+        "baseEntitlementEndedAt": null,
+        "retainedByBoosters": false,
+        "boosterRetainedAt": null,
+        "boosterSourceId": null,
+        "boosterTransitionPending": null,
+        "grantedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        },
+        "revokedAt": null,
+        "eligibilityHistory": [],
+        "eligibilityHistoryFloor": null,
+        "revision": 1,
+        "lastOperationId": "first-legacy-winner",
+        "lastError": "",
+        "revokeReason": "",
+        "availableAt": null,
+        "lastRewardTitle": "First!",
+        "id": "11",
+        "updatedAt": {
+          "$date": "2026-12-09T12:00:02.000Z"
+        }
+      }
+    ]
+  ],
+  "twitchVips": [
+    [
+      "11",
+      {
+        "user_id": "11",
+        "user_login": "viewer11",
+        "user_name": "Viewer11"
+      }
+    ]
+  ],
+  "twitchRewards": [
+    [
+      "reward1",
+      {
+        "id": "reward1",
+        "title": "First!",
+        "cost": 50000,
+        "prompt": "",
+        "is_enabled": true,
+        "is_paused": true,
+        "should_redemptions_skip_request_queue": false,
+        "is_max_per_stream_enabled": false
+      }
+    ]
+  ],
+  "twitchRequests": [
+    [
+      "first-legacy-winner",
+      {
+        "id": "first-legacy-winner",
+        "broadcaster_user_id": "99",
+        "broadcaster_id": "99",
+        "user_id": "11",
+        "user_login": "viewer11",
+        "user_name": "Viewer11",
+        "status": "FULFILLED",
+        "redeemed_at": "2026-12-09T12:00:00.000Z",
+        "reward": {
+          "id": "reward1",
+          "title": "First!",
+          "cost": 50000
+        }
+      }
+    ]
+  ],
+  "expected": {
+    "sessionId": "100:1796817600000:1",
+    "successful": 1,
+    "reserved": 0,
+    "maxPerStream": 1,
+    "winner": "11",
+    "redemptionId": "first-legacy-winner",
+    "twitchRewardPaused": true
+  }
+}

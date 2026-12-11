@@ -1,5 +1,7 @@
 'use strict';
 
+const { cleanText: sanitizeText, isVipResponseCommand: isCommand, finalizeMessage, readableSeconds: formatSeconds, utcDateText } = require('./vipResponseText');
+
 // !vipinfo is a read-only native command. Its templates deliberately use the
 // native $(name) syntax, independently of redemption outcome notices.
 const MAX_VIP_INFO_RESPONSE_LENGTH = 450;
@@ -35,19 +37,7 @@ function invalid(message) {
   return Object.assign(new Error(message), { status: 400, code: 'VIP_INFO_VALIDATION_ERROR' });
 }
 
-function cleanText(value) {
-  return String(value ?? '')
-    // Keep valid Unicode pairs, replace lone surrogates, and never emit another
-    // IRC line or hidden command prefix from a configured template or variable.
-    .replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
-    .replace(/[\u0000-\u001F\u007F-\u009F]+/gu, ' ')
-    .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/gu, '')
-    .replace(/\s+/gu, ' ').trim();
-}
-
-function isCommand(value) {
-  return /^(?:\/|\.[A-Za-z])/u.test(value);
-}
+function cleanText(value) { return sanitizeText(String(value ?? '')); }
 
 function normalizeVipInfoTemplate(value, variant = 'response') {
   if (typeof value !== 'string') {
@@ -69,11 +59,7 @@ function normalizeVipInfoTemplate(value, variant = 'response') {
 }
 
 function finalizeVipInfoMessage(value) {
-  const message = cleanText(value);
-  if (!message || isCommand(message)) return '';
-  const chars = Array.from(message);
-  return chars.length <= MAX_VIP_INFO_RESPONSE_LENGTH ? message
-    : `${chars.slice(0, MAX_VIP_INFO_RESPONSE_LENGTH - 1).join('').trimEnd()}\u2026`;
+  return finalizeMessage(cleanText(value), MAX_VIP_INFO_RESPONSE_LENGTH);
 }
 
 function renderVipInfoResponse(template, variables = {}) {
@@ -86,27 +72,8 @@ function renderVipInfoResponse(template, variables = {}) {
     (_match, token) => cleanText(variables[token])));
 }
 
-function readableSeconds(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '';
-  let seconds = Math.ceil(value);
-  if (!seconds) return '0 seconds';
-  const parts = [];
-  for (const [name, size] of [['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]]) {
-    const amount = Math.floor(seconds / size);
-    seconds %= size;
-    if (amount) parts.push(`${amount} ${name}${amount === 1 ? '' : 's'}`);
-    if (parts.length === 2) break;
-  }
-  return parts.join(' ');
-}
-
-function dateText(value) {
-  if (value == null || value === '') return '';
-  if (!(value instanceof Date || typeof value === 'string' || typeof value === 'number')) return '';
-  const date = new Date(value);
-  return Number.isFinite(date.getTime())
-    ? date.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/u, ' UTC') : '';
-}
+function readableSeconds(value) { return formatSeconds(value, { round: Math.ceil }); }
+function dateText(value) { return utcDateText(value); }
 
 function timeRemaining(value, checkedAt) {
   const end = dateText(value);

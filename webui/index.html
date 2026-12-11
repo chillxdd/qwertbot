@@ -173,8 +173,7 @@
       </div>
       <div class="custom-global-cooldown-card">
         <div class="custom-global-cooldown-copy">
-          <strong>Global Cooldown</strong>
-          <div class="detail">Minimum gap between custom-command messages; triggers during the gap are ignored.</div>
+          <strong><span class="help-title" tabindex="0" role="button" data-help="Minimum gap between custom-command messages. Triggers during the gap are ignored." aria-label="Global Cooldown help">Global Cooldown</span></strong>
         </div>
         <div class="custom-global-cooldown-control">
           <div class="custom-global-cooldown-input-row">
@@ -272,7 +271,7 @@
           </div>
           <div class="custom-response-delivery-row">
             <div>
-              <label class="prompt-label" for="customSendAs">Send As</label>
+              <label class="prompt-label" for="customSendAs"><span class="help-title" tabindex="0" role="button" data-help-target="customSendAsHelp" aria-label="Send As help">Send As</span></label>
               <select id="customSendAs">
                 <option value="chat">Chat Message</option>
                 <option value="reply">Reply to Trigger</option>
@@ -291,20 +290,20 @@
               </select>
             </div>
           </div>
-          <div id="customSendAsHelp" class="detail"></div>
+          <div id="customSendAsHelp" class="detail help-copy"></div>
           <div class="custom-response-mode-wrap">
-            <label class="prompt-label" for="customResponseMode">Mode</label>
+            <label class="prompt-label" for="customResponseMode"><span class="help-title" tabindex="0" role="button" data-help-target="customResponseModeHelp" aria-label="Mode help">Mode</span></label>
             <select id="customResponseMode">
               <option value="equal">Equal Odds</option>
               <option value="weighted">Specified Weight</option>
               <option value="ifelse">If / Else (first word after trigger)</option>
               <option value="all">All Responses (In Order)</option>
             </select>
-            <div id="customResponseModeHelp" class="detail"></div>
+            <div id="customResponseModeHelp" class="detail help-copy"></div>
             <div id="customInterResponseDelayWrap" class="command-sequence-delay" hidden>
-              <label class="prompt-label" for="customInterResponseDelay">Delay between responses (seconds)</label>
+              <label class="prompt-label" for="customInterResponseDelay"><span class="help-title" tabindex="0" role="button" data-help="1–30 seconds between messages. The normal response delay controls the first message." aria-label="Delay between responses (seconds) help">Delay between responses (seconds)</span></label>
               <input id="customInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
-              <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
+              
             </div>
             <label id="customAvoidImmediateRepeatWrap" class="inline-check" hidden><input id="customAvoidImmediateRepeat" type="checkbox"> Skip the last response used</label>
             <div id="customAvoidImmediateRepeatHelp" class="detail" hidden></div>
@@ -431,8 +430,8 @@
           </div>
           <div class="persistent-banner-list-heading">
             <div>
-              <strong>Banners</strong>
-              <div class="detail">Banners rotate from top to bottom. Disable an individual banner to skip it without deleting its text.</div>
+              <strong><span class="help-title" tabindex="0" role="button" data-help="Banners rotate from top to bottom. Disable an individual banner to skip it without deleting its text." aria-label="Banners help">Banners</span></strong>
+              
             </div>
             <div id="persistentPinBannerCount" class="detail"></div>
           </div>
@@ -1124,15 +1123,15 @@
 
     <div id="vipPanel" class="section-panel">
       <div class="vip-page-heading">
-        <div><h3>VIP Manager</h3><div class="detail">Create VIP rewards, manage viewers, and resolve redemption requests.</div></div>
+        <h3>VIP Manager</h3>
         <button id="vipRefreshBtn" class="secondary" type="button">Refresh</button>
       </div>
-      <div class="vip-connection-card">
-        <div><div class="label">Broadcaster connection</div><div id="vipConnectionStatus" class="value warn">Checking...</div><div id="vipConnectionDetail" class="detail"></div></div>
-        <button id="vipConnectionsBtn" class="secondary" type="button">Open Twitch OAuth</button>
+      <div id="vipAuthorizationNotice" class="vip-notice vip-authorization-notice" hidden>
+        <div id="vipAuthorizationMessage" class="detail warn" role="status"></div>
+        <button id="vipDiagnosticsBtn" class="secondary" type="button">Open Diagnostics</button>
       </div>
       <div id="vipStateErrors" class="vip-notice detail warn" role="status" hidden></div>
-      <div class="vip-session-card"><div><div class="label">Current stream session</div><div id="vipSessionStatus" class="value">Checking...</div></div><div><div id="vipSessionDetail" class="detail"></div><div id="vipSessionGraceDetail" class="detail"></div></div></div>
+      <div class="vip-session-card"><div><div class="label"><span class="help-title" tabindex="0" role="button" data-help-target="vipSessionGraceDetail" aria-label="Current stream session help">Current stream session</span></div><div id="vipSessionStatus" class="value">Checking...</div></div><div><div id="vipSessionDetail" class="detail"></div><div id="vipSessionGraceDetail" class="detail help-copy"></div></div></div>
       <div class="vip-summary" aria-label="VIP overview">
         <div class="box"><div class="label">Temporary VIPs</div><div id="vipManagedCount" class="value">—</div></div>
         <div class="box"><div class="label">Stream Session VIPs</div><div id="vipSessionCount" class="value">—</div></div>
@@ -1150,93 +1149,93 @@
       </div>
 
       <section id="vipMembersView" class="vip-subview" role="tabpanel" aria-labelledby="vipMembersTab">
-        <div class="vip-section-heading"><div><h4>Current VIPs</h4><div class="detail">Temporary VIPs expire after their duration. Stream Session VIPs last until the session ends after disconnect grace. Permanent VIPs have no automatic expiry. All can be removed manually.</div></div><button id="vipGrantBtn" type="button" disabled>Grant VIP</button></div>
+        <div class="vip-section-heading"><div><h4><span class="help-title" tabindex="0" role="button" data-help="A viewer keeps VIP while any of their VIP benefits is active. Expired benefits are checked every 30 seconds and after restart." aria-label="Current VIPs help">Current VIPs</span></h4></div><button id="vipGrantBtn" type="button" disabled>Grant VIP</button></div>
         <div class="vip-filter-row">
           <label class="vip-search"><span class="sr-only">Search VIPs</span><input id="vipSearch" type="search" placeholder="Search viewers..." autocomplete="off"></label>
           <label><span class="sr-only">Filter VIPs</span><select id="vipMemberFilter"><option value="all">All VIPs</option><option value="temporary">Temporary VIPs</option><option value="stream_session">Stream Session VIPs</option><option value="permanent">Permanent VIPs</option><option value="booster">Booster VIPs</option></select></label>
         </div>
         <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col">Actions</th></tr></thead><tbody id="vipMembersBody"><tr><td colspan="4" class="vip-empty">Open VIP Manager to load the channel’s VIPs.</td></tr></tbody></table></div>
-        <p class="detail">A viewer can have more than one VIP benefit. Booster VIPs may also appear in another type count. An expired timed benefit does not remove VIP while another active benefit still applies.</p>
-        <p class="detail">QwertBot checks for expired VIPs about every 30 seconds, including while the stream is offline. Twitch delays can postpone removal. If QwertBot is stopped, overdue expiries are processed when it starts again.</p>
+        
+        
       </section>
 
       <section id="vipRewardsView" class="vip-subview" role="tabpanel" aria-labelledby="vipRewardsTab" hidden>
-        <div class="vip-section-heading"><div><h4>VIP Rewards</h4><div class="detail">Create the reward through QwertBot so it can fulfill requests and refund channel points.</div></div><div class="vip-row-actions"><button id="vipFirstPresetBtn" class="secondary" type="button" disabled>Use First! Preset</button><button id="vipCreateRewardBtn" type="button" disabled>Create VIP Reward</button></div></div>
-        <div class="vip-notice detail">New requests stay in Twitch’s reward queue until the VIP result is confirmed. A successful assignment fulfills the request. A failed assignment is rejected and refunded; unresolved results stay visible for review.</div>
+        <div class="vip-section-heading"><div><h4><span class="help-title" tabindex="0" role="button" data-help="Create rewards here so QwertBot can fulfill them or refund failed requests. Viewers with active VIP cannot redeem another VIP benefit." aria-label="VIP Rewards help">VIP Rewards</span></h4></div><div class="vip-row-actions"><button id="vipFirstPresetBtn" class="secondary" type="button" disabled>Use First! Preset</button><button id="vipCreateRewardBtn" type="button" disabled>Create VIP Reward</button></div></div>
+        
         <div id="vipRewardList" class="vip-reward-list"><div class="vip-empty">Loading rewards...</div></div>
-        <p class="detail">Temporary VIP supports minutes, hours, days, and weeks, from 1 minute to 365 days per redemption. Stream Session VIP lasts until the stream session ends after disconnect grace. A viewer must wait for their existing VIP to end before redeeming another VIP reward. Redemptions cannot add time or change an active VIP to another type. Permanent VIP has no automatic expiry. Admin Extend and Make Permanent controls remain available.</p>
-        <p class="detail">Twitch may still show the reward button to a viewer who is already a VIP. QwertBot checks eligibility when the request arrives and rejects and refunds ineligible requests. Other viewers can continue to redeem the reward.</p>
+        
+        
       </section>
 
       <section id="vipRedemptionsView" class="vip-subview" role="tabpanel" aria-labelledby="vipRedemptionsTab" hidden>
-        <div class="vip-section-heading"><div><h4>Redemption History &amp; Recovery</h4><div class="detail">Recent VIP requests, fulfillment, refunds, and requests that need attention.</div></div><label><span class="sr-only">Filter redemptions</span><select id="vipRedemptionFilter"><option value="all">All recent requests</option><option value="attention">Recovery queue · Needs attention</option></select></label></div>
-        <div class="vip-notice detail"><strong>Verify Status</strong> checks the viewer’s current VIP badge and the Twitch request without assigning VIP, removing VIP, fulfilling, or refunding anything. Review the evidence before choosing an action. Confirm &amp; Fulfill requires you to confirm that the current VIP belongs to that request.</div>
+        <div class="vip-section-heading"><div><h4><span class="help-title" tabindex="0" role="button" data-help="Verify Status checks Twitch without changing anything. Retry resumes a pending request. Refunds count as complete only when Twitch confirms them." aria-label="Redemption History &amp; Recovery help">Redemption History &amp; Recovery</span></h4></div><label><span class="sr-only">Filter redemptions</span><select id="vipRedemptionFilter"><option value="all">All recent requests</option><option value="attention">Recovery queue · Needs attention</option></select></label></div>
+        
         <div class="vip-table-wrap"><table class="vip-table"><thead><tr><th scope="col">Viewer / Requested</th><th scope="col">Reward</th><th scope="col">Result</th><th scope="col">Actions</th></tr></thead><tbody id="vipRedemptionsBody"><tr><td colspan="4" class="vip-empty">No redemption history loaded.</td></tr></tbody></table></div>
-        <p class="detail">“Refund pending” means Twitch has not confirmed the cancellation yet. “Unknown” means the live status could not be verified. QwertBot rechecks Twitch before confirming a reviewed request; verification does not prove who originally granted the VIP badge.</p>
+        
       </section>
       <section id="vipBoostersView" class="vip-subview" role="tabpanel" aria-labelledby="vipBoostersTab" hidden>
-        <div class="vip-section-heading"><div><h4>Discord Booster VIP</h4><div class="detail">Match linked Discord server boosters to Twitch VIP access. Other active VIP benefits are preserved.</div></div><div class="vip-row-actions"><a class="vip-link-button" href="/link-accounts" target="_blank" rel="noopener">Open Account Linking</a><button id="vipBoosterSyncBtn" type="button" disabled>Check Boosters Now</button></div></div>
+        <div class="vip-section-heading"><div><h4><span class="help-title" tabindex="0" role="button" data-help="Linked viewers receive VIP while they boost the selected Discord server. Another active VIP benefit can keep their badge after boosting ends." aria-label="Discord Booster VIP help">Discord Booster VIP</span></h4></div><div class="vip-row-actions"><a class="vip-link-button" href="/link-accounts" target="_blank" rel="noopener">Open Account Linking</a><button id="vipBoosterSyncBtn" type="button" disabled>Check Boosters Now</button></div></div>
         <div class="vip-booster-setup"><div class="vip-settings-card"><div class="label">Discord connection</div><div id="vipBoosterConnectionStatus" class="value">Not checked</div><div id="vipBoosterConnectionDetail" class="detail"></div></div><div class="vip-settings-card"><div class="label">Viewer account linking</div><div id="vipBoosterLinkingStatus" class="value">Not checked</div><div id="vipBoosterLinkingDetail" class="detail"></div></div></div>
         <div id="vipBoosterGlobalStatus" class="vip-notice detail" role="status">Open Booster VIP to load its status.</div>
         <div id="vipBoosterMessage" class="detail vip-message" role="status" aria-live="polite"></div>
         <form id="vipBoosterSettingsForm" class="vip-settings-card">
           <h4>Booster VIP settings</h4>
           <label class="inline-check vip-response-toggle"><input id="vipBoosterEnabled" type="checkbox"> Enable Booster VIP synchronization</label>
-          <p class="detail">Turning this off ends Booster VIP benefits after the grace period. Other VIP benefits remain.</p>
-          <div class="vip-form-grid"><label class="vip-field-wide" for="vipBoosterGuildId">Discord server ID<input id="vipBoosterGuildId" type="text" inputmode="numeric" pattern="[0-9]{16,22}" minlength="16" maxlength="22" placeholder="Discord server ID"></label><label for="vipBoosterRemovalGrace">Removal grace (minutes)<input id="vipBoosterRemovalGrace" type="number" min="0" max="60" step="1" value="5" required></label><label for="vipBoosterSyncInterval">Fallback check interval (minutes)<input id="vipBoosterSyncInterval" type="number" min="1" max="60" step="1" value="10" required></label></div>
-          <p class="detail">Use the server where members boost. Changing the server ends benefits from the previous server after the grace period, then checks eligibility in the new server. Confirmed boost loss or unlinking starts removal grace; an unknown or failed status check does not prove a boost ended. If another VIP benefit is active, the badge stays.</p>
+          <p class="detail">Disabling this ends Booster VIP after the removal grace period.</p>
+          <div class="vip-form-grid"><label class="vip-field-wide" for="vipBoosterGuildId"><span class="help-title" tabindex="0" role="button" data-help="Changing the server ends benefits from the previous server after removal grace, then checks the new server." aria-label="Discord server ID help">Discord server ID</span><input id="vipBoosterGuildId" type="text" inputmode="numeric" pattern="[0-9]{16,22}" minlength="16" maxlength="22" placeholder="Discord server ID"></label><label for="vipBoosterRemovalGrace"><span class="help-title" tabindex="0" role="button" data-help="Wait this long after confirmed boost loss or unlinking before removing Booster VIP. Failed checks do not start removal." aria-label="Removal grace (minutes) help">Removal grace (minutes)</span><input id="vipBoosterRemovalGrace" type="number" min="0" max="60" step="1" value="5" required></label><label for="vipBoosterSyncInterval"><span class="help-title" tabindex="0" role="button" data-help="Backup check when no Discord event arrives. Choose 1–60 minutes." aria-label="Fallback check interval (minutes) help">Fallback check interval (minutes)</span><input id="vipBoosterSyncInterval" type="number" min="1" max="60" step="1" value="10" required></label></div>
+          
           <details class="vip-response-settings"><summary>Booster chat responses</summary>
             <label class="inline-check vip-response-toggle"><input id="vipBoosterResponsesEnabled" type="checkbox"> Send Booster grant and removal responses</label>
-            <p class="detail">Off by default. Leave a response blank to silence that outcome. The shared VIP response master switch in Responses &amp; Settings also controls these messages.</p>
+            
             <div id="vipBoosterMasterNotice" class="detail warn" hidden>All VIP chat responses are muted by the shared master switch. These messages will remain silent until it is enabled.</div>
-            <div class="vip-response-fields"><div class="vip-response-field"><label for="vipBoosterResponseGranted">VIP granted <span id="vipBoosterResponseGrantedCount" class="detail"></span></label><textarea id="vipBoosterResponseGranted" maxlength="1000" rows="2"></textarea><div class="detail">A successful Booster VIP assignment. No new-grant message is needed when an existing VIP already covers the viewer.</div></div><div class="vip-response-field"><label for="vipBoosterResponseRemoved">Booster VIP removed <span id="vipBoosterResponseRemovedCount" class="detail"></span></label><textarea id="vipBoosterResponseRemoved" maxlength="1000" rows="2"></textarea><div class="detail">A confirmed removal after the Booster benefit ends. Other active VIP benefits keep the badge.</div></div></div>
-            <div class="vip-response-token-help detail">Tokens: <code>{user}</code>, <code>{display_name}</code>, <code>{discord_user}</code>, <code>{server}</code>. Add <code>@</code> before <code>{user}</code> to mention the Twitch viewer. Up to 500 characters per template and final message. Line breaks become spaces. Slash and dot commands are not allowed.</div>
+            <div class="vip-response-fields"><div class="vip-response-field"><label for="vipBoosterResponseGranted"><span class="help-title" tabindex="0" role="button" data-help="Sent after a new Booster VIP assignment is confirmed. No message is sent when another VIP benefit already covers the viewer." aria-label="VIP granted help">VIP granted</span> <span id="vipBoosterResponseGrantedCount" class="detail"></span></label><textarea id="vipBoosterResponseGranted" maxlength="1000" rows="2"></textarea></div><div class="vip-response-field"><label for="vipBoosterResponseRemoved"><span class="help-title" tabindex="0" role="button" data-help="Sent after Booster VIP removal is confirmed. Other active VIP benefits keep the badge." aria-label="Booster VIP removed help">Booster VIP removed</span> <span id="vipBoosterResponseRemovedCount" class="detail"></span></label><textarea id="vipBoosterResponseRemoved" maxlength="1000" rows="2"></textarea></div></div>
+            <div class="vip-template-help"><span class="help-title" tabindex="0" role="button" data-help="{user}, {display_name}, {discord_user}, {server}. Use @{user} for a mention. 500 characters maximum; no slash or dot commands. Remaining time and expiry for an existing-VIP rejection refer to the eligibility check. Fixed expiry times use UTC." aria-label="Template variables help">Template variables</span></div>
             <div class="vip-response-preview"><label for="vipBoosterResponsePreviewType">Sample preview<select id="vipBoosterResponsePreviewType"><option value="granted">VIP granted</option><option value="removed">Booster VIP removed</option></select></label><output id="vipBoosterResponsePreview" aria-live="polite"></output><div id="vipBoosterResponsePreviewDetail" class="detail">Sample only. No message is sent.</div></div>
           </details>
           <div class="vip-dialog-actions"><button id="vipBoosterSaveSettingsBtn" type="submit" disabled>Save Booster Settings</button><button id="vipBoosterResetSettingsBtn" class="secondary" type="button" disabled>Discard Changes</button><span id="vipBoosterSettingsUnsaved" class="detail"></span></div>
           <div id="vipBoosterSettingsMessage" class="detail vip-message" role="status" aria-live="polite"></div>
         </form>
-        <div class="vip-section-heading"><div><h4>Linked members</h4><div class="detail">Pause auto-grants to stop future grants or regrants for one viewer. This preserves their current badge. Revoke in the VIPs tab removes the badge and pauses Booster regranting.</div></div></div>
+        <div class="vip-section-heading"><div><h4><span class="help-title" tabindex="0" role="button" data-help="Pause auto-grants prevents future grants but keeps the current badge. Revoke in the VIPs tab removes the badge and pauses regranting." aria-label="Linked members help">Linked members</span></h4></div></div>
         <div class="vip-filter-row"><label class="vip-search"><span class="sr-only">Search linked Booster members</span><input id="vipBoosterSearch" type="search" placeholder="Search Twitch or Discord accounts..." autocomplete="off"></label><label><span class="sr-only">Filter linked Booster members</span><select id="vipBoosterMemberFilter"><option value="all">All linked members</option><option value="boosting">Currently boosting</option><option value="attention">Needs attention</option></select></label></div>
         <div class="vip-table-wrap"><table class="vip-table vip-booster-table"><thead><tr><th scope="col">Linked accounts</th><th scope="col">Discord boost</th><th scope="col">VIP access</th><th scope="col">Last check</th><th scope="col">Actions</th></tr></thead><tbody id="vipBoosterMembersBody"><tr><td colspan="5" class="vip-empty">Open Booster VIP to load linked members.</td></tr></tbody></table></div>
-        <div class="vip-settings-card"><h4>Boosters without a linked Twitch account</h4><div id="vipBoosterUnlinkedList" class="vip-booster-unlinked"><div class="detail">No boost status has been loaded yet.</div></div><p class="detail">Viewers can use the public account-linking page. A moderator can add a link below after verifying ownership of both accounts.</p></div>
-        <form id="vipBoosterManualLinkForm" class="vip-settings-card"><h4>Moderator-verified account link</h4><p class="detail">Use this only after checking that both accounts belong to the same viewer. This records your verification; it does not verify ownership through viewer sign-in.</p><div class="vip-form-grid"><label for="vipBoosterManualDiscordId">Discord user ID<input id="vipBoosterManualDiscordId" type="text" inputmode="numeric" pattern="[0-9]{16,22}" minlength="16" maxlength="22" required></label><label for="vipBoosterManualTwitchUsername">Twitch username<input id="vipBoosterManualTwitchUsername" type="text" pattern="@?[A-Za-z0-9_]{1,25}" maxlength="26" required autocomplete="off" placeholder="username"></label></div><label class="inline-check vip-response-toggle"><input id="vipBoosterManualVerified" type="checkbox"> I verified that these accounts belong to the same viewer.</label><button id="vipBoosterManualLinkBtn" type="submit" disabled>Verify &amp; Add Link</button><div id="vipBoosterManualLinkMessage" class="detail vip-message" role="status" aria-live="polite"></div></form>
+        <div class="vip-settings-card"><h4>Boosters without a linked Twitch account</h4><div id="vipBoosterUnlinkedList" class="vip-booster-unlinked"><div class="detail">No boost status has been loaded yet.</div></div></div>
+        <form id="vipBoosterManualLinkForm" class="vip-settings-card"><h4><span class="help-title" tabindex="0" role="button" data-help="Check that both accounts belong to the same viewer before adding a link." aria-label="Moderator-verified account link help">Moderator-verified account link</span></h4><div class="vip-form-grid"><label for="vipBoosterManualDiscordId">Discord user ID<input id="vipBoosterManualDiscordId" type="text" inputmode="numeric" pattern="[0-9]{16,22}" minlength="16" maxlength="22" required></label><label for="vipBoosterManualTwitchUsername">Twitch username<input id="vipBoosterManualTwitchUsername" type="text" pattern="@?[A-Za-z0-9_]{1,25}" maxlength="26" required autocomplete="off" placeholder="username"></label></div><label class="inline-check vip-response-toggle"><input id="vipBoosterManualVerified" type="checkbox"> I verified that these accounts belong to the same viewer.</label><button id="vipBoosterManualLinkBtn" type="submit" disabled>Verify &amp; Add Link</button><div id="vipBoosterManualLinkMessage" class="detail vip-message" role="status" aria-live="polite"></div></form>
         <div id="vipBoosterUpdatedAt" class="detail"></div>
       </section>
       <section id="vipSettingsView" class="vip-subview" role="tabpanel" aria-labelledby="vipSettingsTab" hidden>
-        <div class="vip-section-heading"><div><h4>Responses &amp; Settings</h4><div class="detail">Manage shared responses, individual reward messages, and stream session timing without opening a reward editor.</div></div></div>
+        <div class="vip-section-heading"><div><h4>Responses &amp; Settings</h4></div></div>
         <form id="vipSettingsForm" class="vip-settings-card">
           <h4>Stream session timing</h4>
-          <label class="vip-grace-field" for="vipReconnectGraceMinutes">Disconnect grace (minutes)<input id="vipReconnectGraceMinutes" type="number" min="0" max="60" step="1" value="5" required></label>
-          <p class="detail">A reconnect within this window keeps the same session and its VIPs. After a continuous offline period reaches the grace limit, that session ends and its Stream Session VIPs are removed. Choose 0 for no reconnect grace. Changes apply to future disconnects.</p>
+          <label class="vip-grace-field" for="vipReconnectGraceMinutes"><span class="help-title" tabindex="0" role="button" data-help="A reconnect within this window keeps the session, its VIPs, and its quota. After continuous offline time reaches the limit, the session ends. Changes apply to future disconnects; 0 disables grace." aria-label="Disconnect grace (minutes) help">Disconnect grace (minutes)</span><input id="vipReconnectGraceMinutes" type="number" min="0" max="60" step="1" value="5" required></label>
+          
           <div class="vip-dialog-actions"><button id="vipSaveSettingsBtn" type="submit">Save Session Settings</button><button id="vipResetSettingsBtn" class="secondary" type="button">Discard Changes</button><span id="vipSettingsUnsaved" class="detail"></span></div>
           <div id="vipSettingsMessage" class="detail vip-message" role="status" aria-live="polite"></div>
         </form>
         <form id="vipResponseSettingsForm" class="vip-settings-card">
           <h4>Chat responses</h4>
-          <label class="vip-response-mode" for="vipResponseTarget">Configure responses for<select id="vipResponseTarget"><option value="shared">Shared defaults</option></select></label>
+          <label class="vip-response-mode" for="vipResponseTarget"><span class="help-title" tabindex="0" role="button" data-help-target="vipResponseSettingsHelp" aria-label="Configure responses for help">Configure responses for</span><select id="vipResponseTarget"><option value="shared">Shared defaults</option></select></label>
           <label id="vipSharedResponseModeField" class="vip-response-mode" for="vipSharedResponseMode" hidden>Response settings<select id="vipSharedResponseMode"><option value="inherit">Use shared responses</option><option value="override">Custom responses</option></select></label>
-          <p id="vipResponseSettingsHelp" class="detail"></p>
+          <p id="vipResponseSettingsHelp" class="detail help-copy"></p>
           <p id="vipResponseMasterNotice" class="detail warn" hidden>VIP redemption responses are turned off in Shared defaults. These custom settings will stay silent until the shared master switch is enabled.</p>
             <label class="inline-check vip-response-toggle"><input id="vipSharedResponsesEnabled" type="checkbox" checked> <span id="vipSharedResponsesEnabledLabel">Enable VIP redemption responses</span></label>
-            <p class="detail">Leave a response blank to keep that outcome silent. These settings apply to new requests. Turning off Enable VIP redemption responses in Shared defaults silences every reward, including custom responses.</p>
+            
             <div class="vip-response-fields">
-              <div class="vip-response-field"><label for="vipSharedResponseSuccess">VIP granted <span id="vipSharedResponseSuccessCount" class="detail"></span></label><textarea id="vipSharedResponseSuccess" maxlength="1000" rows="2" placeholder="{user}, your {vip_type} is active. Duration: {duration}."></textarea><div class="detail">Sent only after VIP is confirmed and the reward request is fulfilled.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseAlreadyTemporary">Already has Temporary VIP <span id="vipSharedResponseAlreadyTemporaryCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadyTemporary" maxlength="1000" rows="2" placeholder="@{user}, you had active Temporary VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when Temporary VIP was active at the eligibility check. Use past tense because a refund can finish later.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseAlreadySession">Already has Stream Session VIP <span id="vipSharedResponseAlreadySessionCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadySession" maxlength="1000" rows="2" placeholder="@{user}, you had Stream Session VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when the viewer had Stream Session VIP at the eligibility check.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseAlreadyPermanent">Already has Permanent VIP <span id="vipSharedResponseAlreadyPermanentCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadyPermanent" maxlength="1000" rows="2" placeholder="@{user}, you already had Permanent VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when the viewer had Permanent VIP at the eligibility check.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseFailed">Other failure, refunded <span id="vipSharedResponseFailedCount" class="detail"></span></label><textarea id="vipSharedResponseFailed" maxlength="1000" rows="2" placeholder="{user}, we could not grant VIP: {reason} Your {points} points were refunded."></textarea><div class="detail">Sent only after an unsuccessful assignment has a confirmed refund.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseReview">Needs review <span id="vipSharedResponseReviewCount" class="detail"></span></label><textarea id="vipSharedResponseReview" maxlength="1000" rows="2" placeholder="{user}, your VIP request needs a moderator review. Its result is not confirmed yet."></textarea><div class="detail">The result is uncertain. Avoid promising an active VIP or a refund in this response.</div></div>
-              <div class="vip-response-field"><label for="vipSharedResponseRefundPending">Refund pending <span id="vipSharedResponseRefundPendingCount" class="detail"></span></label><textarea id="vipSharedResponseRefundPending" maxlength="1000" rows="2" placeholder="{user}, your VIP request could not be completed. Your refund is still pending Twitch confirmation."></textarea><div class="detail">The cancellation is awaiting Twitch confirmation. This does not mean the points have been returned yet.</div></div>
+              <div class="vip-response-field"><label for="vipSharedResponseSuccess"><span class="help-title" tabindex="0" role="button" data-help="Sent after VIP is confirmed and the reward is fulfilled." aria-label="VIP granted help">VIP granted</span> <span id="vipSharedResponseSuccessCount" class="detail"></span></label><textarea id="vipSharedResponseSuccess" maxlength="1000" rows="2" placeholder="{user}, your {vip_type} is active. Duration: {duration}."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseAlreadyTemporary"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation. Remaining time is from the eligibility check, so use past tense." aria-label="Already has Temporary VIP help">Already has Temporary VIP</span> <span id="vipSharedResponseAlreadyTemporaryCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadyTemporary" maxlength="1000" rows="2" placeholder="@{user}, you had active Temporary VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseAlreadySession"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation when Stream Session VIP was already active." aria-label="Already has Stream Session VIP help">Already has Stream Session VIP</span> <span id="vipSharedResponseAlreadySessionCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadySession" maxlength="1000" rows="2" placeholder="@{user}, you had Stream Session VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseAlreadyPermanent"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation when Permanent VIP was already active." aria-label="Already has Permanent VIP help">Already has Permanent VIP</span> <span id="vipSharedResponseAlreadyPermanentCount" class="detail"></span></label><textarea id="vipSharedResponseAlreadyPermanent" maxlength="1000" rows="2" placeholder="@{user}, you already had Permanent VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseFailed"><span class="help-title" tabindex="0" role="button" data-help="Sent after a failed assignment has a confirmed refund." aria-label="Other failure, refunded help">Other failure, refunded</span> <span id="vipSharedResponseFailedCount" class="detail"></span></label><textarea id="vipSharedResponseFailed" maxlength="1000" rows="2" placeholder="{user}, we could not grant VIP: {reason} Your {points} points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseReview"><span class="help-title" tabindex="0" role="button" data-help="The result is unconfirmed. Do not promise VIP or refunded points." aria-label="Needs review help">Needs review</span> <span id="vipSharedResponseReviewCount" class="detail"></span></label><textarea id="vipSharedResponseReview" maxlength="1000" rows="2" placeholder="{user}, your VIP request needs a moderator review. Its result is not confirmed yet."></textarea></div>
+              <div class="vip-response-field"><label for="vipSharedResponseRefundPending"><span class="help-title" tabindex="0" role="button" data-help="Twitch has not confirmed the refund yet." aria-label="Refund pending help">Refund pending</span> <span id="vipSharedResponseRefundPendingCount" class="detail"></span></label><textarea id="vipSharedResponseRefundPending" maxlength="1000" rows="2" placeholder="{user}, your VIP request could not be completed. Your refund is still pending Twitch confirmation."></textarea></div>
             </div>
-            <div class="vip-response-token-help detail">Supported tokens: <code>{user}</code>, <code>{display_name}</code>, <code>{reward}</code>, <code>{vip_type}</code>, <code>{duration}</code>, <code>{remaining}</code>, <code>{expires_at}</code>, <code>{points}</code>, <code>{reason}</code>. Add <code>@</code> before <code>{user}</code> to mention the viewer. VIP type and duration describe the requested reward. For an existing-VIP rejection, remaining time and expiry describe that VIP at the eligibility check. Stream Session VIP uses the stream session end instead of a fixed date. Fixed expiry timestamps use UTC. Templates accept up to 500 characters; the final chat message is limited to 500 characters. Text is sent literally, with these tokens replaced. Line breaks are joined into one message. Slash and dot commands are not allowed.</div>
+            <div class="vip-template-help"><span class="help-title" tabindex="0" role="button" data-help="{user}, {display_name}, {reward}, {vip_type}, {duration}, {remaining}, {expires_at}, {points}, {reason}. Use @{user} for a mention. 500 characters maximum; no slash or dot commands. Remaining time and expiry for an existing-VIP rejection refer to the eligibility check. Fixed expiry times use UTC." aria-label="Template variables help">Template variables</span></div>
             <label id="vipSharedResponseVipTypeField" class="vip-response-mode" for="vipSharedResponseVipType">Sample VIP type<select id="vipSharedResponseVipType"><option value="temporary">Temporary VIP</option><option value="stream_session">Stream Session VIP</option><option value="permanent">Permanent VIP</option></select></label>
-            <div class="vip-response-preview"><label for="vipSharedResponsePreviewType">Sample preview<select id="vipSharedResponsePreviewType"><option value="success">VIP granted</option><option value="alreadyTemporary">Already has Temporary VIP</option><option value="alreadySession">Already has Stream Session VIP</option><option value="alreadyPermanent">Already has Permanent VIP</option><option value="failed">Other failure, refunded</option><option value="review">Needs review</option><option value="refundPending">Refund pending</option></select></label><output id="vipSharedResponsePreview" for="vipSharedResponsePreviewType" aria-live="polite"></output><div id="vipSharedResponsePreviewDetail" class="detail">Sample only. No message is sent.</div></div>
+            <div class="vip-response-preview"><label for="vipSharedResponsePreviewType"><span class="help-title" tabindex="0" role="button" data-help-target="vipSharedResponsePreviewDetail" aria-label="Sample preview help">Sample preview</span><select id="vipSharedResponsePreviewType"><option value="success">VIP granted</option><option value="alreadyTemporary">Already has Temporary VIP</option><option value="alreadySession">Already has Stream Session VIP</option><option value="alreadyPermanent">Already has Permanent VIP</option><option value="failed">Other failure, refunded</option><option value="review">Needs review</option><option value="refundPending">Refund pending</option></select></label><output id="vipSharedResponsePreview" for="vipSharedResponsePreviewType" aria-live="polite"></output><div id="vipSharedResponsePreviewDetail" class="detail help-copy">Sample only. No message is sent.</div></div>
           <div class="vip-dialog-actions"><button id="vipSaveResponsesBtn" type="submit">Save Shared Responses</button><button id="vipResetResponsesBtn" class="secondary" type="button">Discard Changes</button><span id="vipResponsesUnsaved" class="detail"></span></div>
           <div id="vipResponseSettingsMessage" class="detail vip-message" role="status" aria-live="polite"></div>
         </form>
       </section>
-      <div class="vip-footer"><div id="vipTimeZone" class="detail"></div><div id="vipUpdatedAt" class="detail"></div></div>
+      <div class="vip-footer"><span class="detail"><span class="help-title" tabindex="0" role="button" data-help-target="vipTimeZone" aria-label="Times help">Times</span></span><div id="vipTimeZone" class="help-copy"></div><div id="vipUpdatedAt" class="detail"></div></div>
 
       <dialog id="vipRewardDialog" class="entity-editor-dialog vip-editor-dialog" aria-labelledby="vipRewardDialogTitle">
         <form id="vipRewardForm">
@@ -1244,33 +1243,32 @@
           <div class="vip-form-grid">
             <label class="vip-field-wide" for="vipRewardTitle">Reward title<input id="vipRewardTitle" type="text" maxlength="45" required placeholder="7 Day VIP"></label>
             <label for="vipRewardCost">Channel point cost<input id="vipRewardCost" type="number" min="1" max="1000000000" step="1" required placeholder="Choose a point cost"></label>
-            <label for="vipRewardType">VIP type<select id="vipRewardType"><option value="temporary">Temporary VIP</option><option value="stream_session">Stream Session VIP</option><option value="permanent">Permanent VIP</option></select></label>
+            <label for="vipRewardType"><span class="help-title" tabindex="0" role="button" data-help-target="vipRewardDurationHelp" aria-label="VIP type help">VIP type</span><select id="vipRewardType"><option value="temporary">Temporary VIP</option><option value="stream_session">Stream Session VIP</option><option value="permanent">Permanent VIP</option></select></label>
             <div id="vipRewardDurationFields" class="vip-duration-fields vip-field-wide"><label for="vipRewardDurationAmount">VIP duration<input id="vipRewardDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipRewardDurationUnit">Unit<select id="vipRewardDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
             <label class="vip-field-wide" for="vipRewardPrompt">Description<textarea id="vipRewardPrompt" maxlength="200" rows="3" placeholder="Shown in the Twitch reward menu"></textarea><span id="vipRewardDescriptionNotice" class="detail warn" hidden></span></label>
           </div>
-          <p id="vipRewardDurationHelp" class="detail">1 minute to 365 days. Time starts when VIP is assigned. Viewers must wait for it to expire before redeeming another VIP reward.</p>
-          <details class="vip-reward-limits"><summary>Cooldown and redemption limits</summary><div class="vip-form-grid"><label for="vipRewardCooldown">Global cooldown (seconds)<input id="vipRewardCooldown" type="number" min="0" max="604800" step="1" value="0"></label><label for="vipRewardMaxPerStream"><span id="vipRewardMaxPerStreamLabel">Maximum per stream</span><input id="vipRewardMaxPerStream" type="number" min="0" step="1" value="0"></label><label for="vipRewardMaxPerUser">Maximum per viewer per stream<input id="vipRewardMaxPerUser" type="number" min="0" step="1" value="0"></label></div><div id="vipRewardLimitsHelp" class="detail">Use 0 for no limit. A cooldown of at least 60 seconds is shown in Twitch’s reward menu.</div></details>
+          <p id="vipRewardDurationHelp" class="detail help-copy">1 minute to 365 days. Time starts when VIP is assigned. Viewers must wait for it to expire before redeeming another VIP reward.</p>
+          <details class="vip-reward-limits"><summary>Cooldown and redemption limits</summary><div class="vip-form-grid"><label for="vipRewardCooldown">Global cooldown (seconds)<input id="vipRewardCooldown" type="number" min="0" max="604800" step="1" value="0"></label><label for="vipRewardMaxPerStream"><span id="vipRewardMaxPerStreamLabel" class="help-title" tabindex="0" role="button" data-help-target="vipRewardLimitsHelp">Maximum per stream</span><input id="vipRewardMaxPerStream" type="number" min="0" step="1" value="0"></label><label for="vipRewardMaxPerUser">Maximum per viewer per stream<input id="vipRewardMaxPerUser" type="number" min="0" step="1" value="0"></label></div><div id="vipRewardLimitsHelp" class="detail help-copy">Use 0 for no limit. A cooldown of at least 60 seconds is shown in Twitch’s reward menu.</div></details>
           <div class="vip-checkbox-row"><label class="inline-check"><input id="vipRewardEnabled" type="checkbox" checked> Enabled in Twitch’s reward menu</label><label class="inline-check"><input id="vipRewardPaused" type="checkbox"> Manually pause new redemptions</label></div>
-          <div id="vipRewardSessionNotice" class="vip-notice detail" hidden>Stream Session rewards pause automatically while the stream is offline or their session quota is full. Removing a manual pause does not remove an automatic pause. The First! preset uses one successful VIP per session. For one-winner rewards, QwertBot waits two seconds to compare incoming requests by Twitch’s redemption time. Refunded attempts that never granted VIP do not use a place; a granted VIP still counts if removed later.</div>
-          <div class="vip-notice detail">QwertBot keeps the request queue enabled so ineligible or failed VIP assignments can be refunded. A viewer with any active VIP is refunded. The reward remains available to other eligible viewers.</div>
+          
           <details class="vip-response-settings">
             <summary>Chat responses</summary>
-            <label class="vip-response-mode" for="vipRewardResponseMode">Response settings<select id="vipRewardResponseMode"><option value="inherit">Use shared responses</option><option value="override">Custom responses</option></select></label>
-            <p id="vipRewardResponseSummary" class="detail"></p>
+            <label class="vip-response-mode" for="vipRewardResponseMode"><span class="help-title" tabindex="0" role="button" data-help-target="vipRewardResponseSummary" aria-label="Response settings help">Response settings</span><select id="vipRewardResponseMode"><option value="inherit">Use shared responses</option><option value="override">Custom responses</option></select></label>
+            <p id="vipRewardResponseSummary" class="detail help-copy"></p>
             <div id="vipRewardCustomResponses">
             <label class="inline-check vip-response-toggle"><input id="vipResponsesEnabled" type="checkbox" checked> Send chat responses for this reward</label>
-            <p class="detail">Configure each outcome separately. Leave a response blank to keep that outcome silent, or turn off the switch to silence all responses for this reward. These settings apply to new requests.</p>
+            
             <div class="vip-response-fields">
-              <div class="vip-response-field"><label for="vipResponseSuccess">VIP granted <span id="vipResponseSuccessCount" class="detail"></span></label><textarea id="vipResponseSuccess" maxlength="1000" rows="2" placeholder="{user}, your {vip_type} is active. Duration: {duration}."></textarea><div class="detail">Sent only after VIP is confirmed and the reward request is fulfilled.</div></div>
-              <div class="vip-response-field"><label for="vipResponseAlreadyTemporary">Already has Temporary VIP <span id="vipResponseAlreadyTemporaryCount" class="detail"></span></label><textarea id="vipResponseAlreadyTemporary" maxlength="1000" rows="2" placeholder="@{user}, you had active Temporary VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when Temporary VIP was active at the eligibility check. Use past tense because a refund can finish later.</div></div>
-              <div class="vip-response-field"><label for="vipResponseAlreadySession">Already has Stream Session VIP <span id="vipResponseAlreadySessionCount" class="detail"></span></label><textarea id="vipResponseAlreadySession" maxlength="1000" rows="2" placeholder="@{user}, you had Stream Session VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when the viewer had Stream Session VIP at the eligibility check.</div></div>
-              <div class="vip-response-field"><label for="vipResponseAlreadyPermanent">Already has Permanent VIP <span id="vipResponseAlreadyPermanentCount" class="detail"></span></label><textarea id="vipResponseAlreadyPermanent" maxlength="1000" rows="2" placeholder="@{user}, you already had Permanent VIP when this request was checked. Your points were refunded."></textarea><div class="detail">Sent after the refund is confirmed when the viewer had Permanent VIP at the eligibility check.</div></div>
-              <div class="vip-response-field"><label for="vipResponseFailed">Other failure, refunded <span id="vipResponseFailedCount" class="detail"></span></label><textarea id="vipResponseFailed" maxlength="1000" rows="2" placeholder="{user}, we could not grant VIP: {reason} Your {points} points were refunded."></textarea><div class="detail">Sent only after an unsuccessful assignment has a confirmed refund.</div></div>
-              <div class="vip-response-field"><label for="vipResponseReview">Needs review <span id="vipResponseReviewCount" class="detail"></span></label><textarea id="vipResponseReview" maxlength="1000" rows="2" placeholder="{user}, your VIP request needs a moderator review. Its result is not confirmed yet."></textarea><div class="detail">The result is uncertain. Avoid promising an active VIP or a refund in this response.</div></div>
-              <div class="vip-response-field"><label for="vipResponseRefundPending">Refund pending <span id="vipResponseRefundPendingCount" class="detail"></span></label><textarea id="vipResponseRefundPending" maxlength="1000" rows="2" placeholder="{user}, your VIP request could not be completed. Your refund is still pending Twitch confirmation."></textarea><div class="detail">The cancellation is awaiting Twitch confirmation. This does not mean the points have been returned yet.</div></div>
+              <div class="vip-response-field"><label for="vipResponseSuccess"><span class="help-title" tabindex="0" role="button" data-help="Sent after VIP is confirmed and the reward is fulfilled." aria-label="VIP granted help">VIP granted</span> <span id="vipResponseSuccessCount" class="detail"></span></label><textarea id="vipResponseSuccess" maxlength="1000" rows="2" placeholder="{user}, your {vip_type} is active. Duration: {duration}."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseAlreadyTemporary"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation. Remaining time is from the eligibility check, so use past tense." aria-label="Already has Temporary VIP help">Already has Temporary VIP</span> <span id="vipResponseAlreadyTemporaryCount" class="detail"></span></label><textarea id="vipResponseAlreadyTemporary" maxlength="1000" rows="2" placeholder="@{user}, you had active Temporary VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseAlreadySession"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation when Stream Session VIP was already active." aria-label="Already has Stream Session VIP help">Already has Stream Session VIP</span> <span id="vipResponseAlreadySessionCount" class="detail"></span></label><textarea id="vipResponseAlreadySession" maxlength="1000" rows="2" placeholder="@{user}, you had Stream Session VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseAlreadyPermanent"><span class="help-title" tabindex="0" role="button" data-help="Sent after refund confirmation when Permanent VIP was already active." aria-label="Already has Permanent VIP help">Already has Permanent VIP</span> <span id="vipResponseAlreadyPermanentCount" class="detail"></span></label><textarea id="vipResponseAlreadyPermanent" maxlength="1000" rows="2" placeholder="@{user}, you already had Permanent VIP when this request was checked. Your points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseFailed"><span class="help-title" tabindex="0" role="button" data-help="Sent after a failed assignment has a confirmed refund." aria-label="Other failure, refunded help">Other failure, refunded</span> <span id="vipResponseFailedCount" class="detail"></span></label><textarea id="vipResponseFailed" maxlength="1000" rows="2" placeholder="{user}, we could not grant VIP: {reason} Your {points} points were refunded."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseReview"><span class="help-title" tabindex="0" role="button" data-help="The result is unconfirmed. Do not promise VIP or refunded points." aria-label="Needs review help">Needs review</span> <span id="vipResponseReviewCount" class="detail"></span></label><textarea id="vipResponseReview" maxlength="1000" rows="2" placeholder="{user}, your VIP request needs a moderator review. Its result is not confirmed yet."></textarea></div>
+              <div class="vip-response-field"><label for="vipResponseRefundPending"><span class="help-title" tabindex="0" role="button" data-help="Twitch has not confirmed the refund yet." aria-label="Refund pending help">Refund pending</span> <span id="vipResponseRefundPendingCount" class="detail"></span></label><textarea id="vipResponseRefundPending" maxlength="1000" rows="2" placeholder="{user}, your VIP request could not be completed. Your refund is still pending Twitch confirmation."></textarea></div>
             </div>
-            <div class="vip-response-token-help detail">Supported tokens: <code>{user}</code>, <code>{display_name}</code>, <code>{reward}</code>, <code>{vip_type}</code>, <code>{duration}</code>, <code>{remaining}</code>, <code>{expires_at}</code>, <code>{points}</code>, <code>{reason}</code>. Add <code>@</code> before <code>{user}</code> to mention the viewer. VIP type and duration describe the requested reward. For an existing-VIP rejection, remaining time and expiry describe that VIP at the eligibility check. Stream Session VIP uses the stream session end instead of a fixed date. Fixed expiry timestamps use UTC. Templates accept up to 500 characters; the final chat message is limited to 500 characters. Text is sent literally, with these tokens replaced. Line breaks are joined into one message. Slash and dot commands are not allowed.</div>
-            <div class="vip-response-preview"><label for="vipResponsePreviewType">Sample preview<select id="vipResponsePreviewType"><option value="success">VIP granted</option><option value="alreadyTemporary">Already has Temporary VIP</option><option value="alreadySession">Already has Stream Session VIP</option><option value="alreadyPermanent">Already has Permanent VIP</option><option value="failed">Other failure, refunded</option><option value="review">Needs review</option><option value="refundPending">Refund pending</option></select></label><output id="vipResponsePreview" for="vipResponsePreviewType" aria-live="polite"></output><div id="vipResponsePreviewDetail" class="detail">Sample only. No message is sent.</div></div>
+            <div class="vip-template-help"><span class="help-title" tabindex="0" role="button" data-help="{user}, {display_name}, {reward}, {vip_type}, {duration}, {remaining}, {expires_at}, {points}, {reason}. Use @{user} for a mention. 500 characters maximum; no slash or dot commands. Remaining time and expiry for an existing-VIP rejection refer to the eligibility check. Fixed expiry times use UTC." aria-label="Template variables help">Template variables</span></div>
+            <div class="vip-response-preview"><label for="vipResponsePreviewType"><span class="help-title" tabindex="0" role="button" data-help-target="vipResponsePreviewDetail" aria-label="Sample preview help">Sample preview</span><select id="vipResponsePreviewType"><option value="success">VIP granted</option><option value="alreadyTemporary">Already has Temporary VIP</option><option value="alreadySession">Already has Stream Session VIP</option><option value="alreadyPermanent">Already has Permanent VIP</option><option value="failed">Other failure, refunded</option><option value="review">Needs review</option><option value="refundPending">Refund pending</option></select></label><output id="vipResponsePreview" for="vipResponsePreviewType" aria-live="polite"></output><div id="vipResponsePreviewDetail" class="detail help-copy">Sample only. No message is sent.</div></div>
             </div>
           </details>
           <div id="vipRewardDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
@@ -1283,9 +1281,9 @@
           <div class="custom-dialog-header"><h3 id="vipDurationDialogTitle">Grant VIP</h3><button id="vipCloseDurationBtn" class="secondary" type="button" aria-label="Close VIP grant editor">Close</button></div>
           <p id="vipDurationDescription" class="detail"></p>
           <label id="vipGrantUsernameField" for="vipGrantUsername">Twitch username<input id="vipGrantUsername" type="text" maxlength="26" pattern="@?[A-Za-z0-9_]{1,25}" autocomplete="off" placeholder="username" required></label>
-          <label id="vipGrantTypeField" class="vip-grant-type" for="vipGrantType">VIP type<select id="vipGrantType"><option value="temporary">Temporary VIP</option><option value="stream_session">Stream Session VIP</option><option value="permanent">Permanent VIP</option></select></label>
+          <label id="vipGrantTypeField" class="vip-grant-type" for="vipGrantType"><span class="help-title" tabindex="0" role="button" data-help-target="vipGrantDurationHelp" aria-label="VIP type help">VIP type</span><select id="vipGrantType"><option value="temporary">Temporary VIP</option><option value="stream_session">Stream Session VIP</option><option value="permanent">Permanent VIP</option></select></label>
           <div id="vipGrantDurationFields" class="vip-duration-fields"><label for="vipGrantDurationAmount">Duration<input id="vipGrantDurationAmount" type="number" min="1" max="365" step="1" value="7" required></label><label for="vipGrantDurationUnit">Unit<select id="vipGrantDurationUnit"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days" selected>Days</option><option value="weeks">Weeks</option></select></label></div>
-          <p id="vipGrantDurationHelp" class="detail">Choose from 1 minute to 365 days. A day is exactly 24 hours.</p>
+          <p id="vipGrantDurationHelp" class="detail help-copy">Choose from 1 minute to 365 days. A day is exactly 24 hours.</p>
           <div id="vipDurationDialogMessage" class="detail vip-message" role="status" aria-live="polite"></div>
           <div class="vip-dialog-actions"><button id="vipSaveDurationBtn" type="submit">Grant VIP</button><button id="vipCancelDurationBtn" class="secondary" type="button">Cancel</button></div>
         </form>
@@ -1307,8 +1305,8 @@
     </div>
 
     <div id="oauthPanel" class="section-panel">
-      <h3>Twitch OAuth Management</h3>
-      <div class="detail">Connections for the Twitch bot and broadcaster. VIP rewards require broadcaster permission to manage VIPs and channel point redemptions.</div>
+      <h3><span class="help-title" tabindex="0" role="button" data-help="Connections for the Twitch bot and broadcaster. VIP rewards require broadcaster permission to manage VIPs and channel point redemptions." aria-label="Twitch OAuth Management help">Twitch OAuth Management</span></h3>
+      
       <div class="oauth-grid">
         <div class="box"><div id="oauthBotLabel" class="label">Bot OAuth</div><div id="oauthStatusBox" class="value warn">Checking...</div><div id="oauthDetail" class="detail"></div><div class="oauth-action"><button id="oauthBtn">Authorize / Reauthorize Twitch Bot</button><div id="oauthMsg" class="detail"></div></div></div>
         <div class="box"><div id="oauthBroadcasterLabel" class="label">Broadcaster OAuth</div><div id="broadcasterStatusBox" class="value warn">Checking...</div><div id="broadcasterDetail" class="detail"></div><div class="oauth-action"><button id="broadcasterOauthBtn">Authorize / Reauthorize Broadcaster</button><div id="broadcasterOauthMsg" class="detail"></div></div></div>
@@ -1356,8 +1354,8 @@
         </div>
         <div class="custom-global-cooldown-card">
           <div class="custom-global-cooldown-copy">
-            <strong>Global Cooldown</strong>
-            <div class="detail">Minimum gap between custom-command messages in each YouTube live chat.</div>
+            <strong><span class="help-title" tabindex="0" role="button" data-help="Minimum gap between custom-command messages in each YouTube live chat." aria-label="Global Cooldown help">Global Cooldown</span></strong>
+            
           </div>
           <div class="custom-global-cooldown-control">
             <div class="custom-global-cooldown-input-row">
@@ -1488,13 +1486,13 @@
         <div class="custom-editor-block">
           <div class="custom-response-heading"><strong>Responses</strong></div>
           <div class="custom-response-mode-wrap">
-            <label class="prompt-label" for="youtubeCommandResponseMode">Mode</label>
+            <label class="prompt-label" for="youtubeCommandResponseMode"><span class="help-title" tabindex="0" role="button" data-help-target="youtubeCommandResponseModeHelp" aria-label="Mode help">Mode</span></label>
             <select id="youtubeCommandResponseMode"><option value="equal">Equal Odds</option><option value="weighted">Specified Weight</option><option value="all">All Responses (In Order)</option></select>
-            <div id="youtubeCommandResponseModeHelp" class="detail"></div>
+            <div id="youtubeCommandResponseModeHelp" class="detail help-copy"></div>
             <div id="youtubeCommandInterResponseDelayWrap" class="command-sequence-delay" hidden>
-              <label class="prompt-label" for="youtubeCommandInterResponseDelay">Delay between responses (seconds)</label>
+              <label class="prompt-label" for="youtubeCommandInterResponseDelay"><span class="help-title" tabindex="0" role="button" data-help="1–30 seconds between messages. The normal response delay controls the first message." aria-label="Delay between responses (seconds) help">Delay between responses (seconds)</span></label>
               <input id="youtubeCommandInterResponseDelay" type="number" min="1" max="30" step="0.001" value="1">
-              <div class="detail">1–30 seconds. The normal response delay still controls the first response.</div>
+              
             </div>
             <label id="youtubeCommandAvoidRepeatWrap" class="inline-check" hidden><input id="youtubeCommandAvoidRepeat" type="checkbox"> Skip the last response used</label>
           </div>
@@ -1535,7 +1533,7 @@
     </div>
 
     <div id="youtubeOauthPanel" class="section-panel">
-      <div class="section-intro"><h3>YouTube OAuth Management</h3><div class="detail">Only SqwertArmyBot authorizes this app. Qwert's YouTube account does not grant OAuth access.</div></div>
+      <div class="section-intro"><h3><span class="help-title" tabindex="0" role="button" data-help="Only SqwertArmyBot authorizes this app. Qwert&#x27;s YouTube account does not grant OAuth access." aria-label="YouTube OAuth Management help">YouTube OAuth Management</span></h3></div>
       <div class="oauth-grid">
         <div class="box"><div class="label">SqwertArmyBot OAuth</div><div id="youtubeOauthStatus" class="value warn">Checking...</div><div id="youtubeOauthDetail" class="detail"></div><div class="oauth-action"><button id="youtubeAuthorizeBtn" type="button">Authorize / Reauthorize YouTube Bot</button><button id="youtubeDisconnectBtn" class="secondary" type="button">Disconnect</button></div></div>
         <div class="box"><div class="label">YouTube Live Chats</div><div id="youtubeLiveStatus" class="value warn">Checking...</div><div id="youtubeLiveDetail" class="detail"></div><div class="oauth-action"><button id="youtubeRediscoverBtn" class="secondary" type="button">Discover Chats Now</button></div></div>
@@ -1545,15 +1543,15 @@
 
     <div id="generalSettingsPanel" class="section-panel">
       <div class="section-intro">
-        <h3>General Settings</h3>
-        <div class="detail">Shared settings that can be reused across QwertBot features.</div>
+        <h3><span class="help-title" tabindex="0" role="button" data-help="Shared settings that can be reused across QwertBot features." aria-label="General Settings help">General Settings</span></h3>
+        
       </div>
 
       <div class="custom-command-section discord-presence-section">
         <div class="custom-command-header">
           <div>
-            <h3>Discord Bot Presence</h3>
-            <div class="detail">Controls how SqwertArmyBot appears in Discord while QwertBot is active. This does not change Discord notification delivery or channel IDs.</div>
+            <h3><span class="help-title" tabindex="0" role="button" data-help="Controls how SqwertArmyBot appears in Discord while QwertBot is active. This does not change Discord notification delivery or channel IDs." aria-label="Discord Bot Presence help">Discord Bot Presence</span></h3>
+            
           </div>
           <div class="custom-command-header-actions">
             <button id="refreshDiscordPresenceBtn" class="secondary" type="button">Refresh</button>
@@ -1615,8 +1613,8 @@
       <div class="custom-command-section advanced-filters-section">
         <div class="custom-command-header">
           <div>
-            <h3>Advanced Filters</h3>
-            <div class="detail">Create reusable stream rules, then assign a filter to Twitch timers, YouTube timers, or rotating pinned banners. The shared title/category context comes from Qwert's current Twitch stream, so this adds no extra YouTube polling.</div>
+            <h3><span class="help-title" tabindex="0" role="button" data-help="Create reusable stream rules, then assign a filter to Twitch timers, YouTube timers, or rotating pinned banners. The shared title/category context comes from Qwert&#x27;s current Twitch stream, so this adds no extra YouTube polling." aria-label="Advanced Filters help">Advanced Filters</span></h3>
+            
           </div>
           <div class="custom-command-header-actions">
             <button id="refreshAdvancedFiltersBtn" class="secondary" type="button">Refresh</button>
@@ -1645,8 +1643,8 @@
         <div class="custom-editor-block">
           <div class="advanced-filter-builder-heading">
             <div>
-              <strong class="custom-block-title">Rules</strong>
-              <div class="detail">Each group contains one or more stream-title/category rules. Choose AND or OR in the separator between each rule and group.</div>
+              <strong class="custom-block-title"><span class="help-title" tabindex="0" role="button" data-help="Each group contains one or more stream-title/category rules. Choose AND or OR in the separator between each rule and group." aria-label="Rules help">Rules</span></strong>
+              
             </div>
             <div id="advancedFilterBuilderCount" class="detail"></div>
           </div>
@@ -1666,16 +1664,16 @@
 
     <div id="renderLogsPanel" class="section-panel">
       <div class="section-intro">
-        <h3>Diagnostics</h3>
-        <div class="detail">Local process health from QwertBot. This panel does not call the Render API or fetch Render logs.</div>
+        <h3><span class="help-title" tabindex="0" role="button" data-help="Local process health from QwertBot. This panel does not call the Render API or fetch Render logs." aria-label="Diagnostics help">Diagnostics</span></h3>
+        
       </div>
 
       <div id="runtimeDiagnosticsMsg" class="detail">Open this section to load runtime health.</div>
 
       <section class="diagnostics-group" aria-labelledby="diagnosticsGeneralTitle">
         <div class="diagnostics-group-heading">
-          <h4 id="diagnosticsGeneralTitle">General</h4>
-          <div class="detail">Process-level health shared by the whole QwertBot service.</div>
+          <h4 id="diagnosticsGeneralTitle"><span class="help-title" tabindex="0" role="button" data-help="Process-level health shared by the whole QwertBot service." aria-label="General help">General</span></h4>
+          
         </div>
         <div class="runtime-diagnostics-grid" aria-label="General runtime diagnostics">
           <div class="box"><div class="label">Process Memory</div><div id="diagMemory" class="value warn">Checking...</div><div id="diagMemoryDetail" class="detail"></div></div>
@@ -1687,8 +1685,8 @@
 
       <section class="diagnostics-group" aria-labelledby="diagnosticsTwitchTitle">
         <div class="diagnostics-group-heading">
-          <h4 id="diagnosticsTwitchTitle">Twitch</h4>
-          <div class="detail">Twitch transport, AI, recap, and Tagged Question health.</div>
+          <h4 id="diagnosticsTwitchTitle"><span class="help-title" tabindex="0" role="button" data-help="Twitch transport, AI, recap, and Tagged Question health." aria-label="Twitch help">Twitch</span></h4>
+          
         </div>
         <div class="runtime-diagnostics-grid" aria-label="Twitch diagnostics">
           <div class="box"><div id="chatApiStatusLabel" class="label">Twitch Chat API / Bot Badge</div><div id="chatApiStatusBox" class="value warn">Checking...</div><div id="chatApiDetail" class="detail"></div></div>
@@ -1703,8 +1701,8 @@
 
       <section class="diagnostics-group diagnostics-group-youtube" aria-labelledby="diagnosticsYoutubeTitle">
         <div class="diagnostics-group-heading">
-          <h4 id="diagnosticsYoutubeTitle">YouTube</h4>
-          <div class="detail">YouTube live-chat connectivity, quota, and preflight controls.</div>
+          <h4 id="diagnosticsYoutubeTitle"><span class="help-title" tabindex="0" role="button" data-help="YouTube live-chat connectivity, quota, and preflight controls." aria-label="YouTube help">YouTube</span></h4>
+          
         </div>
         <div class="runtime-diagnostics-grid" aria-label="YouTube diagnostics">
           <div class="box wide"><div class="label">YouTube Live Chats / StreamList</div><div id="diagYoutubeChats" class="value warn">Checking...</div><div id="diagYoutubeChatsDetail" class="detail"></div><div id="diagYoutubeWorkersDetail" class="detail"></div></div>
