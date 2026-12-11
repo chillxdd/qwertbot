@@ -14,6 +14,8 @@ const MAX_SEARCH_QUERY_CHARS = 600;
 const RECENT_CHAT_MAX_MESSAGES = 80;
 const RECENT_CHAT_MAX_CHARS = 12000;
 const GROUNDS = new Set(['conversation', 'public_knowledge', 'channel_context', 'mixed']);
+const RESOLUTIONS = new Set(['answered', 'uncertain', 'clarify', 'conversation', 'declined']);
+const CHAT_TARGET_CHARS = 480;
 const LOOKUP_REASONS = new Set(['freshness', 'verification', 'explicit_request', 'source_content']);
 
 const CAPABILITY_CONTEXT = `TRUSTED APPLICATION CAPABILITIES (facts, NOT canned responses):
@@ -44,11 +46,22 @@ function parseDialogueResult(raw) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw protocolError('Response must be a JSON object.');
   const exactKeys = (allowed) => Object.keys(result).every((key) => allowed.includes(key));
   if (result.action === 'reply') {
-    if (!exactKeys(['action', 'text', 'basis']) || typeof result.text !== 'string' ||
-        !result.text.trim() || result.text.length > MAX_ANSWER_CHARS || !GROUNDS.has(result.basis)) {
+    if (!exactKeys(['action', 'text', 'basis', 'resolution', 'aside']) || typeof result.text !== 'string' ||
+        !result.text.trim() || result.text.length > MAX_ANSWER_CHARS || !GROUNDS.has(result.basis) ||
+        !RESOLUTIONS.has(result.resolution) || (result.aside !== undefined && typeof result.aside !== 'string') ||
+        (result.aside || '').length > MAX_ANSWER_CHARS) {
       throw protocolError('Invalid reply fields.');
     }
-    return { action: 'reply', text: result.text.replace(/\s+/g, ' ').trim(), basis: result.basis };
+    // The answer is always the first part. Optional humor never displaces it,
+    // and uncertainty/clarification/refusal never gets a separate punchline.
+    let coreText = result.text.replace(/\s+/g, ' ').trim();
+    let asideText = result.resolution === 'answered' ? String(result.aside || '').replace(/\s+/g, ' ').trim() : '';
+    // Omit the optional line if the complete answer would exceed the normal
+    // Twitch target; do not truncate useful answer text to make room for it.
+    if (asideText && coreText.length + asideText.length + 2 > CHAT_TARGET_CHARS) asideText = '';
+    if (asideText && !/[.!?]$/.test(coreText)) coreText += '.';
+    return { action: 'reply', text: [coreText, asideText].filter(Boolean).join(' '),
+      coreText, asideText, basis: result.basis, resolution: result.resolution };
   }
   if (result.action === 'lookup') {
     if (!exactKeys(['action', 'query', 'reason']) || typeof result.query !== 'string' ||
@@ -142,7 +155,7 @@ ${CAPABILITY_CONTEXT}
 
 LOCAL-FIRST CONVERSATION AND OPTIONAL PUBLIC EVIDENCE:
 - Interpret the actual intent, tone, direct reply, and nearby chat semantically. Do not decide from a word, URL, question mark, exact spelling, or a fixed phrase list. Requests can be jokes, mixed, literal, or ambiguous.
-- Default to a natural reply in the configured personality using relevant supplied context. Stable ordinary public knowledge does not automatically need search. A URL by itself is not permission or a reason to research it.
+- Default to a natural reply using relevant context. Answer the requested information first, even when a genuine question is phrased like banter. Personality is subordinate to accuracy and responsiveness. Stable ordinary public knowledge does not automatically need search. A URL by itself is not permission or a reason to research it.
 - Request public evidence ONLY when answering actually needs current/recent information, verification of an uncertain public fact, requested public source content, or a genuine explicit public lookup. Understand quoted, negated, rhetorical and local uses of 'search/look up/latest' instead of matching keywords.
 - Local chat/history/person allegations need LOCAL evidence, never web search. Do not send viewer identities, profiles, memory, lore, messages from other viewers, or secret data to a search service. If the missing detail is local, answer cautiously or ask a short clarification.
 - A time-sensitive public answer without current evidence must not be guessed. If lookup is unavailable or insufficient, say what cannot be confirmed or ask for the missing detail. Do NOT fall back to asserting stale knowledge as current.
@@ -159,7 +172,14 @@ ${correction ? `APPLICATION VALIDATION FEEDBACK: ${correction}` : ''}
 
 OUTPUT CONTRACT (application instruction; overrides earlier prose-only output wording):
 Return exactly ONE JSON object, no explanation, markdown, or internal reasoning.
-For a reply: {"action":"reply","text":"Your natural compact Twitch answer","basis":"conversation"}
+For a reply: {"action":"reply","text":"Your direct, compact Twitch answer","basis":"channel_context","resolution":"answered","aside":""}
+Allowed resolution values (choose by actual intent and available evidence, not by punctuation):
+- answered: text directly supplies the requested information, including any relevant qualification. A short optional aside may follow, only if it adds value and asserts no new facts.
+- uncertain: text directly identifies the requested detail you cannot confirm; include any relevant supported partial answer. Do not claim something was never announced merely because the context lacks a date. Leave aside empty.
+- clarify: text asks one useful clarification when the subject or meaning cannot be resolved. Leave aside empty.
+- conversation: a genuinely non-informational exchange (greeting, rhetorical banter, creative request, etc.). The natural reply belongs in text; leave aside empty. Do not use this for a real information request just because it is funny.
+- declined: a necessary safety or capability refusal/deflection. Leave aside empty.
+The text must be a complete response on its own. Never put the actual answer in aside; never make the first part a punchline instead of the requested information. Omit aside unless a genuinely relevant, clearly non-factual joke improves a supported answer. Check that removing the aside still leaves a useful reply.
 Allowed basis values:
 - conversation: rhetoric, humor, creative text or a plain capability limitation; no factual allegations or historical/personal/channel claims.
 - public_knowledge: stable general/public knowledge or facts supported by the actual returned public excerpts, no private channel claims.
@@ -225,8 +245,8 @@ async function runSemanticDialogue({ prompt, question, requestText, searchPublic
         onDiagnostic({ event: 'capability-repair', requests });
         continue;
       }
-      onDiagnostic({ event: 'reply', basis: result.basis, searchStatus, requests, searches, repairs });
-      return { text: result.text, basis: result.basis, searchStatus, publicEvidence: evidence, requests, searches, repairs };
+      onDiagnostic({ event: 'reply', basis: result.basis, resolution: result.resolution, searchStatus, requests, searches, repairs });
+      return { text: result.text, coreText: result.coreText, asideText: result.asideText, resolution: result.resolution, basis: result.basis, searchStatus, publicEvidence: evidence, requests, searches, repairs };
     }
     if (stage !== 'initial') throw protocolError('Repeated public lookup request was rejected.');
     const validated = validatePublicLookup(result.query, question, privateIdentities);

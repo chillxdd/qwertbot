@@ -32,14 +32,23 @@ function stripTaggedVocatives(sentence = '', identities = []) {
   return text.trim();
 }
 
-function taggedAuditFailureMessage({ rejected = false, timeout = false } = {}) {
+function taggedAuditFailureMessage({ rejected = false, timeout = false, answerMissing = false } = {}) {
   // An actual failure remains an operational notice, not fabricated banter or
   // a false explanation that identities/context were missing.
+  if (rejected && answerMissing) return "I don't have enough reliable context to answer that.";
   if (rejected) return "I can't verify that claim from the context I have.";
   return timeout
     ? 'My answer check timed out. Try me again in a moment.'
     : "My answer check is temporarily unavailable. Try me again in a moment.";
 }
+
+const TAGGED_ANSWER_PRIORITY_RULES = `ANSWER FIRST, PERSONALITY SECOND:
+- If a viewer seeks information, give the requested information or explicitly say which part you cannot confirm. A playful tone or an inside joke does not turn a genuine question into a request for a punchline. Respect the meaning of the whole exchange, not keywords or punctuation.
+- Put the answer to the actual question first, before any optional banter. For a question about when, answer with the supported date/time/condition, or say that you do not know the date/time/condition. For other questions, answer the corresponding who/what/why/how/yes-or-no detail. Do not merely comment on the topic.
+- Use relevant approved lore and same-stream evidence to answer channel questions. A reference to a recurring joke or proposed event is not evidence that it was promised, scheduled, canceled, or tied to another event. The viewer's wording can identify the subject, not verify its presuppositions.
+- If a date, plan, cause, or other requested local detail is missing, say what you cannot confirm in ordinary chat language. Missing retained evidence is not proof that no announcement, plan, or event exists. Do not invent a date, promise, bet, punishment, condition, motive, or connection to a nearby conversation. Distinguish a known historical joke from its current status.
+- Personality affects tone, not truth or responsiveness. A short, relevant joke is welcome after a supported answer when it adds something, but never use comedy as a substitute for an answer or force a punchline. Do not exaggerate uncertainty for an answer that is actually supported. For pure banter, greetings, or rhetorical invitations, a natural playful reply is fine; do not invent a question or a disclaimer.
+- Example of an informational question phrased playfully: "When is the costume stream?" If context only identifies the joke, a useful answer is "I know the costume joke, but I don't know when it's happening." If even the premise is unverified: "I haven't seen a confirmed date for that." Do not connect it to an unrelated lost run or imply a punishment was agreed. If a date or qualifying condition is actually supported, give that instead. Examples illustrate behavior, not channel facts.`;
 
 const TAGGED_DIALOGUE_RULES = `CONVERSATIONAL INTENT AND ATTRIBUTION:
 - Understand intent from context and meaning, not a fixed vocabulary or the presence of a question mark/link. The same request can be serious, playful, rhetorical, mixed, or ambiguous.
@@ -52,4 +61,4 @@ const TAGGED_DIALOGUE_RULES = `CONVERSATIONAL INTENT AND ATTRIBUTION:
 - A direct address ("Put me in, chat"), clearly imaginary first-person backup, or a rhetorical "blink twice if you need backup" does not assert an observed event. Do not invent missing-context disclaimers for harmless conversational language.
 - Keep supported literal observations and safe banter independent of unverified claims. Never invent causes, real actions, punishment, motives, relationships, or personal facts to make the joke work.`;
 
-module.exports = { stripTaggedVocatives, taggedAuditFailureMessage, TAGGED_DIALOGUE_RULES };
+module.exports = { stripTaggedVocatives, taggedAuditFailureMessage, TAGGED_DIALOGUE_RULES, TAGGED_ANSWER_PRIORITY_RULES };
