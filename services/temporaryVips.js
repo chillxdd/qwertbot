@@ -12,6 +12,7 @@ const MAX_DURATION_SECONDS = 365 * 86400;
 const VERIFICATION_MAX_AGE_MS = 5 * 60000;
 const NOTICE_LIFETIME_MS = 15 * 60000;
 const MAX_ELIGIBILITY_HISTORY = 256;
+const FIRST_COLLECTION_MS = 2000;
 const LEGACY_RESPONSES = Object.freeze({ ...DEFAULT_VIP_RESPONSES, enabled: false });
 const WORK_STATES = ['pending', 'granting', 'fulfill_pending', 'refund_pending'];
 const BLOCKING_STATES = ['granting', 'review', 'fulfill_pending'];
@@ -20,6 +21,15 @@ const finiteTime = (value) => Number.isFinite(new Date(value).getTime()) ? new D
 const unknownOutcome = (err) => Boolean(err?.outcomeUnknown || err?.deliveryState === 'UNKNOWN');
 const messageOf = (err) => String(err?.message || err || 'Twitch operation failed.').slice(0, 700);
 const isPointsRedemption = (op) => !op?.source || op.source === 'redemption';
+// Date retains milliseconds; Twitch's RFC3339 redemption timestamps can carry
+// a finer fraction. A zero-trimmed fraction compares correctly as a string,
+// including exact ties written with different numbers of trailing zeroes.
+function redemptionOrderKey(raw, fallback) {
+  const validRaw = finiteTime(raw) > 0;
+  const iso = new Date(validRaw ? finiteTime(raw) : finiteTime(fallback)).toISOString();
+  const fraction = validRaw && typeof raw === 'string' ? raw.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i)?.[1] : null;
+  return `${iso.slice(0, 19)}.${(fraction || iso.slice(20, 23)).replace(/0+$/, '')}`;
+}
 function problem(message, status = 400) { return Object.assign(new Error(message), { status, deliveryState: 'NOT_SENT' }); }
 function integer(value, label, min, max) {
   if (value === '' || value === null || typeof value === 'boolean') throw problem(`${label} must be a whole number.`);
@@ -167,7 +177,8 @@ function eligibilityFromStoredGrant(grant, at) {
 function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: suppliedStore,
   now = () => Date.now(), withLock = withDistributedLock, operationContext = context,
   pollMs = 30000, scanMs = 60000, logger = console, sendResponseNotice = null, getResponseNoticeStatus = null,
-  canRemoveBoosterVip = null, canGrantBoosterVip = null } = {}) {
+  canRemoveBoosterVip = null, canGrantBoosterVip = null,
+  setCollectionTimeout = setTimeout, clearCollectionTimeout = clearTimeout } = {}) {
   if (!channelName || typeof getBroadcasterId !== 'function' || !api) throw new Error('VIP manager requires channelName, getBroadcasterId, and api.');
   const scope = String(channelName).trim().replace(/^#/, '').toLowerCase();
   const store = suppliedStore || createVipStore({ scope, now });
@@ -179,6 +190,11 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
   let lastError = '';
   let noticeWake = null;
   let noticeWork = null;
+  let collectionWake = null;
+  let collectionWakeAt = 0;
+  let collectionWakeGeneration = 0;
+  let scheduleRequested = false;
+  const firstSelections = new Map();
   const inFlight = new Set();
 
   function tracked(promise) {
@@ -343,6 +359,133 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       : quota.entries.filter((entry) => entry.redemptionId !== op.id);
     await write('session_quota', quota.id, { sessionId: op.sessionId, rewardId: op.rewardId, entries }, guard);
     if (op.sessionQuotaHeld) await write('redemption', op.id, { sessionQuotaHeld: false }, guard);
+  }
+  function firstCandidateQuery(session, rewardId, extra = {}) {
+    // Query the actual live intervals so old/offline receipts cannot fill an
+    // arbitrary queue page and hide a current contender. Selection reads one
+    // earliest row at a time, independently of maintenance's work batch limit.
+    const intervals = session.segments.map((segment) => ({ redeemedAt: {
+      $gte: new Date(segment.startedAt), ...(segment.endedAt ? { $lt: new Date(segment.endedAt) } : {}) } }));
+    return { rewardId, vipType: 'stream_session', source: { $in: ['redemption', null] },
+      status: { $in: ['pending', 'granting', 'review'] },
+      $and: [{ sessionId: { $in: [session.sessionId, '', null] } }, { $or: intervals }, ...(extra.$and || [])],
+      ...Object.fromEntries(Object.entries(extra).filter(([key]) => key !== '$and')) };
+  }
+  async function firstCandidate(session, rewardId, guard, { arrival = false, extra = {} } = {}) {
+    const sort = arrival ? { createdAt: 1, id: 1 } : { redeemedAt: 1, redeemedAtOrder: 1, id: 1 };
+    for (;;) {
+      await guard();
+      const row = (await store.list('redemption', firstCandidateQuery(session, rewardId, extra), { limit: 1, sort }))[0];
+      if (!row || arrival || row.redeemedAtOrder) return row || null;
+      // Date-only receipts from older releases remain valid. Missing sort keys
+      // sort first, so fill them before choosing among equal-millisecond rows.
+      await write('redemption', row.id, { redeemedAtOrder: redemptionOrderKey(row.redeemedAtRaw, row.redeemedAt) }, guard);
+    }
+  }
+  function armCollectionWake(at) {
+    if (!started || !Number.isFinite(at)) return;
+    if (at <= now()) { schedule(); return; }
+    if (collectionWake !== null && collectionWakeAt <= at) return;
+    if (collectionWake !== null) clearCollectionTimeout(collectionWake);
+    const generation = ++collectionWakeGeneration;
+    collectionWakeAt = at;
+    collectionWake = operationContext.detached(() => setCollectionTimeout(() => {
+      if (!started || generation !== collectionWakeGeneration) return;
+      collectionWake = null;
+      collectionWakeAt = 0;
+      schedule();
+    }, Math.max(1, at - now())));
+    collectionWake?.unref?.();
+  }
+  async function restoreCollectionWake(guard) {
+    await guard();
+    const next = (await store.list('redemption', { status: { $in: ['pending', 'granting'] },
+      firstCollectionEndsAt: { $gt: new Date(0) }, availableAt: { $gt: new Date(now()) } },
+    { limit: 1, sort: { availableAt: 1, id: 1 } }))[0];
+    if (next) armCollectionWake(finiteTime(next.availableAt));
+  }
+  async function waitForFirst(op, collection, guard, { until = finiteTime(collection.collectionEndsAt), waitingFor = '', yieldPrepared = false } = {}) {
+    op = await store.get('redemption', op.id);
+    if (!op || !['pending', 'granting'].includes(op.status) || ['dispatched', 'confirmed', 'applied'].includes(op.phase)) return op;
+    const at = Math.max(until, finiteTime(op.availableAt));
+    const otherRequest = waitingFor && waitingFor !== op.id ? waitingFor : '';
+    const saved = await opWrite(op, { firstCollectionId: collection.collectionId,
+      firstCollectionEndsAt: collection.collectionEndsAt, firstWaitingFor: otherRequest,
+      // An un-dispatched legacy prepared operation must not prevent the chosen
+      // earlier operation for that same viewer from passing ensureUserReady.
+      status: yieldPrepared ? 'pending' : op.status, availableAt: new Date(at),
+      lastError: finiteTime(collection.collectionEndsAt) > now() && !waitingFor ? 'Collecting First redemptions for two seconds before choosing the earliest eligible request.'
+        : otherRequest ? 'Waiting for an earlier First redemption to be resolved.' : op.lastError || '' }, guard);
+    if (at > now()) armCollectionWake(at);
+    return saved;
+  }
+  async function processFirstOperation(input, guard) {
+    let op = await store.get('redemption', input.id);
+    if (!op || !isPointsRedemption(op) || vipTypeOf(op) !== 'stream_session' ||
+      !['pending', 'granting'].includes(op.status) || op.applied || ['dispatched', 'confirmed', 'applied'].includes(op.phase)) {
+      return processOperationState(input, guard);
+    }
+    const reward = await store.get('reward', op.rewardId);
+    const limit = vipTypeOf(reward) === 'stream_session' ? Number(reward?.maxPerStream ?? 1) : Number(op.sessionQuotaLimit ?? 1);
+    if (limit !== 1) return processOperationState(op, guard);
+    const observed = await refreshSession(guard, { force: true });
+    const session = observed.current;
+    if (!observed.verified || session?.status !== 'live' || !sessionContainsRedemption(session, op.redeemedAt) ||
+      (op.sessionId && op.sessionId !== session.sessionId)) return processOperationState(op, guard, observed);
+    let quota = await sessionQuota(session.sessionId, op.rewardId, guard);
+    // Existing reservations, including v37.8 entries with no collection fields,
+    // are authoritative. A late earlier timestamp can never replace a winner.
+    if (quota.entries.length) return processOperationState(op, guard, null, session.sessionId);
+    let collection = await store.get('session_quota', quota.id);
+    if (firstSelections.has(quota.id)) {
+      return waitForFirst(op, collection, guard, { until: now() + Math.max(1000, pollMs),
+        waitingFor: firstSelections.get(quota.id), yieldPrepared: true });
+    }
+    const activeOld = collection?.collectionId && !collection.collectionClosedAt && await firstCandidate(session, op.rewardId, guard, { arrival: true,
+      extra: { $and: [{ $or: [{ firstCollectionId: collection.collectionId },
+        { createdAt: { $lte: collection.collectionEndsAt } }] }] } });
+    if (!collection?.collectionId || !activeOld) {
+      const firstArrival = await firstCandidate(session, op.rewardId, guard, { arrival: true });
+      if (!firstArrival) return processOperationState(op, guard, observed);
+      const openedAt = finiteTime(firstArrival.createdAt) || now();
+      collection = await write('session_quota', quota.id, { sessionId: session.sessionId, rewardId: op.rewardId,
+        entries: quota.entries, collectionId: firstArrival.id, collectionOpenedAt: new Date(openedAt),
+        collectionEndsAt: new Date(openedAt + FIRST_COLLECTION_MS), collectionClosedAt: null }, guard);
+    }
+    op = await waitForFirst(op, collection, guard);
+    if (finiteTime(collection.collectionEndsAt) > now()) return op;
+    for (;;) {
+      await guard();
+      const head = await firstCandidate(session, op.rewardId, guard);
+      if (!head) {
+        await write('session_quota', quota.id, { collectionClosedAt: new Date(now()) }, guard);
+        return store.get('redemption', op.id);
+      }
+      if (head.status === 'review' || finiteTime(head.availableAt) > now()) {
+        if (finiteTime(head.availableAt) > now()) armCollectionWake(finiteTime(head.availableAt));
+        return waitForFirst(op, collection, guard, { until: Math.max(finiteTime(head.availableAt), now() + (head.status === 'review' ? Math.max(1000, pollMs) : 0)), waitingFor: head.id });
+      }
+      const selected = await opWrite(head, { firstCollectionId: collection.collectionId,
+        firstCollectionEndsAt: collection.collectionEndsAt, firstWaitingFor: '' }, guard);
+      firstSelections.set(quota.id, head.id);
+      let result;
+      try { result = await processOperationState(selected, guard, null, session.sessionId); }
+      finally { firstSelections.delete(quota.id); }
+      if (head.id !== op.id) await finishOperation(result, guard);
+      quota = await sessionQuota(session.sessionId, op.rewardId, guard);
+      if (quota.entries.length) {
+        const requested = await store.get('redemption', op.id);
+        return head.id === op.id || TERMINAL_STATES.includes(requested.status) ? requested
+          : processOperationState(requested, guard, null, session.sessionId);
+      }
+      if (['pending', 'granting', 'review'].includes(result.status)) {
+        if (finiteTime(result.availableAt) > now()) armCollectionWake(finiteTime(result.availableAt));
+        return waitForFirst(op, collection, guard, { until: finiteTime(result.availableAt) > now()
+          ? finiteTime(result.availableAt) : now() + Math.max(1000, pollMs), waitingFor: head.id });
+      }
+      // Definitive rejection or failure may yield to the next contender even
+      // while its independent refund obligation awaits Twitch confirmation.
+    }
   }
   async function bindStreamSession(op, currentRedemption, guard, observation = null) {
     const observed = observation || await refreshSession(guard, { force: true });
@@ -626,6 +769,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       displayName: op.displayName || op.username, status: op.status, twitchStatus: op.twitchStatus || '',
       vipType, durationAmount: op.durationAmount ?? null, durationUnit: op.durationUnit ?? null, durationSeconds: op.durationSeconds ?? null,
       sessionId: op.sessionId || null, sessionStartedAt: op.sessionStartedAt || null, sessionQuotaHeld: op.sessionQuotaHeld === true,
+      firstCollectionEndsAt: op.firstCollectionEndsAt || null,
       redeemedAt: op.redeemedAt || op.createdAt, expiresAt: applied || op.phase === 'confirmed' ? op.plannedExpiresAt || null : null,
       lastError: op.lastError || '', recovery: { ...recovery, stale: !fresh }, recoveryReason,
       confirmation: op.confirmation ? { confirmedAt: op.confirmation.confirmedAt, actor: op.confirmation.actor,
@@ -763,6 +907,8 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       eligibilityAtRedemption, responseSnapshot: effectiveRewardResponses(reward, await getSettings()), responseCheckPending: true,
       status: twitchStatus === 'CANCELED' ? 'canceled' : twitchStatus === 'FULFILLED' ? 'external_fulfilled' : 'pending',
       twitchStatus, redeemedAt: new Date(redeemedAt),
+      redeemedAtRaw: typeof event.redeemed_at === 'string' ? event.redeemed_at.slice(0, 128) : new Date(redeemedAt).toISOString(),
+      redeemedAtOrder: redemptionOrderKey(event.redeemed_at, new Date(redeemedAt)),
       attempts: 0, availableAt: new Date(now()), lastError: '' });
     // Do not overwrite durable lifecycle states with out-of-order notifications.
     // Settlement always reads Twitch's current status before mutating anything.
@@ -927,7 +1073,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     }
     return null;
   }
-  async function processOperationState(input, guard) {
+  async function processOperationState(input, guard, initialSessionObservation = null, firstSessionId = '') {
     let op = await store.get('redemption', input.id);
     if (!op || TERMINAL_STATES.includes(op.status) || op.status === 'review') return op;
     let owner;
@@ -964,8 +1110,14 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     }
     let sessionObservation = null;
     if (vipTypeOf(op) === 'stream_session' || vipTypeOf(grant) === 'stream_session') {
-      sessionObservation = await refreshSession(guard, { force: true });
+      // First's admission may have just observed a disconnect. Reuse that
+      // evidence for this attempt: a second read turning live must not bypass
+      // its collection gate and immediately dispatch an uncollected winner.
+      sessionObservation = initialSessionObservation || await refreshSession(guard, { force: true });
       if (!sessionObservation.verified && vipTypeOf(op) === 'stream_session') return retryLater(op, sessionUnavailable(sessionObservation), guard);
+      if (firstSessionId && sessionObservation.current?.sessionId !== firstSessionId) {
+        return retryLater(op, 'The stream session changed while choosing First. This request will be checked against its stream session before assigning VIP.', guard, 'pending');
+      }
       await expireEndedSessionGrants(guard, op.userId);
     }
     if (isPointsRedemption(op)) {
@@ -1055,7 +1207,9 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     return op.status === 'fulfill_pending' ? settleFulfillment(op, current, guard) : op;
   }
   async function processOperation(input, guard) {
-    const result = await processOperationState(input, guard);
+    return finishOperation(await processFirstOperation(input, guard), guard);
+  }
+  async function finishOperation(result, guard) {
     await stageResponseNoticeSafely(result, guard);
     if (vipTypeOf(result) === 'stream_session') {
       try {
@@ -1904,15 +2058,27 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
           await write('booster_control', userId, { state: 'unknown', lastError: messageOf(err) }, guard);
         }
       }
+      // Future collection/retry deadlines are not in the due-work query above.
+      // Recover their precise wake time after startup instead of waiting for the
+      // normal 30-second maintenance interval.
+      await restoreCollectionWake(guard);
       return { processed: pending.length };
-    }).catch((err) => { lastError = messageOf(err); throw err; }).finally(() => { maintenance = null; });
+    }).catch((err) => { lastError = messageOf(err); throw err; }).finally(() => {
+      maintenance = null;
+      if (scheduleRequested) { scheduleRequested = false; schedule(); }
+    });
     return maintenance;
   }
   function schedule() {
     scheduleResponseNotices();
-    if (!started || wake || maintenance) return;
+    if (!started) return;
+    // An ingress event or collection deadline can arrive while maintenance is
+    // awaiting Twitch. Retain that wake; otherwise it would be lost until poll.
+    if (maintenance) { scheduleRequested = true; return; }
+    if (wake) return;
     wake = operationContext.detached(() => setImmediate(() => {
       wake = null;
+      if (started && maintenance) { scheduleRequested = true; return; }
       if (started) runMaintenance().catch((err) => { if (!err?.cancelled) logger.warn('[VIP Manager]', messageOf(err)); });
     }));
   }
@@ -1925,7 +2091,10 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     schedule();
   }
   function quiesce() { started = false; clearInterval(timer); timer = null; if (wake) clearImmediate(wake); wake = null;
-    if (noticeWake) clearImmediate(noticeWake); noticeWake = null; }
+    if (noticeWake) clearImmediate(noticeWake); noticeWake = null;
+    ++collectionWakeGeneration;
+    if (collectionWake !== null) clearCollectionTimeout(collectionWake);
+    collectionWake = null; collectionWakeAt = 0; scheduleRequested = false; }
   async function stop() { quiesce(); await Promise.allSettled([...inFlight]); }
   function status() { return { running: started, pending: Boolean(maintenance), lastError, lastQueueScanAt: lastScanAt ? new Date(lastScanAt) : null }; }
   return { start, quiesce, stop, status, acceptRedemption, acceptStreamEvent, handleRedemption, getState, getViewerVipInfo, getSettings, updateSettings, createReward, updateReward,
@@ -1934,4 +2103,4 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
 }
 
 module.exports = { createTemporaryVipManager, normalizeDuration, normalizeEntitlement, normalizeReward, normalizeSettings, rewardBody, durationAtRedemption,
-  DURATION_UNITS, MAX_DURATION_SECONDS, VERIFICATION_MAX_AGE_MS, NOTICE_LIFETIME_MS, MAX_ELIGIBILITY_HISTORY };
+  DURATION_UNITS, MAX_DURATION_SECONDS, VERIFICATION_MAX_AGE_MS, NOTICE_LIFETIME_MS, MAX_ELIGIBILITY_HISTORY, FIRST_COLLECTION_MS };

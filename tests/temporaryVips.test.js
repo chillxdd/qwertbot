@@ -12,17 +12,21 @@ function memoryStore(clock) {
   function matches(doc, fields) {
     return Object.entries(fields).every(([field, expected]) => {
       if (field === '$or') return expected.some((condition) => matches(doc, condition));
+      if (field === '$and') return expected.every((condition) => matches(doc, condition));
       if (field.startsWith('$')) throw new Error(`Unsupported test query operator: ${field}`);
       const actual = doc[field];
       if (expected && typeof expected === 'object' && !(expected instanceof Date)) {
         return Object.entries(expected).every(([operator, value]) => {
-          if (operator === '$in') return value.includes(actual);
+          if (operator === '$in') return value.some((entry) => entry == null ? actual == null : entry === actual);
           if (operator === '$lte') return actual != null && +new Date(actual) <= +new Date(value);
+          if (operator === '$lt') return actual != null && +new Date(actual) < +new Date(value);
+          if (operator === '$gte') return actual != null && +new Date(actual) >= +new Date(value);
           if (operator === '$gt') return actual != null && +new Date(actual) > +new Date(value);
           throw new Error(`Unsupported test query operator: ${operator}`);
         });
       }
-      return expected === null ? actual == null : actual === expected;
+      return expected instanceof Date ? actual != null && +new Date(actual) === +expected :
+        expected === null ? actual == null : actual === expected;
     });
   }
   return {
@@ -55,6 +59,7 @@ function memoryStore(clock) {
 async function fixture(options = {}) {
   const clock = { value: Date.parse('2026-12-09T12:00:00Z') };
   const store = memoryStore(clock);
+  const collectionTimers = options.collectionTimers ? options.collectionTimers(clock) : {};
   const vips = new Map();
   const rewards = new Map();
   const requests = new Map();
@@ -92,6 +97,7 @@ async function fixture(options = {}) {
   const operationContext = { async assertOperation() {}, runOperation: (fn) => fn(), detached: (fn) => fn() };
   const managerOptions = { channelName: 'test', getBroadcasterId: options.getBroadcasterId || (async () => '99'), api, store,
     now: () => clock.value, withLock, operationContext, logger: { warn() {} },
+    ...collectionTimers,
     canGrantBoosterVip: async (input) => faults.canGrantBoosterVip ? faults.canGrantBoosterVip(input) : true,
     canRemoveBoosterVip: async (input) => faults.canRemoveBoosterVip ? faults.canRemoveBoosterVip(input) : true,
     sendResponseNotice: async (notice) => {
@@ -121,7 +127,7 @@ async function fixture(options = {}) {
     requests.set(id, clone(row));
     return row;
   }
-  return { clock, store, vips, rewards, requests, calls, faults, api, user, event, manager, notices, noticeLedger, stream,
+  return { clock, store, vips, rewards, requests, calls, faults, api, user, event, manager, notices, noticeLedger, stream, collectionTimers,
     live(id = '100', startedAt = clock.value - 1000) { stream.value = { id, user_id: '99', type: 'live', started_at: new Date(startedAt).toISOString() }; return stream.value; },
     offline() { stream.value = null; },
     restart() { manager.quiesce(); manager = createTemporaryVipManager(managerOptions); this.manager = manager; return manager; },
@@ -134,6 +140,40 @@ async function streamFixture(options = {}) {
   const f = await fixture({ ...options, duration: { vipType: 'stream_session', durationAmount: null, durationUnit: null, durationSeconds: null } });
   f.live();
   return f;
+}
+// Lifecycle tests explicitly wait out First's real collection gate. Race tests
+// below call the raw APIs and drive the clock themselves so no ordering is hidden.
+async function collectedRedemption(f, event = f.event()) {
+  const initial = await f.manager.handleRedemption(event);
+  const deadline = +new Date(initial.firstCollectionEndsAt || 0);
+  if (initial.status !== 'pending' || deadline <= f.clock.value) return initial;
+  assert.equal(deadline - f.clock.value <= 2000, true, 'only the First collection delay is advanced');
+  f.clock.value = deadline;
+  return f.manager.handleRedemption(event);
+}
+function controlledCollectionTimers(clock) {
+  const tasks = new Set();
+  return {
+    setCollectionTimeout(fn, delay) {
+      const task = { fn, at: clock.value + delay, unref() { return this; } };
+      tasks.add(task);
+      return task;
+    },
+    clearCollectionTimeout(task) { tasks.delete(task); },
+    deadlines() { return [...tasks].map((task) => task.at).sort((a, b) => a - b); },
+    advance(ms) {
+      clock.value += ms;
+      for (const task of [...tasks].sort((a, b) => a.at - b.at)) {
+        if (task.at > clock.value || !tasks.delete(task)) continue;
+        task.fn();
+      }
+    }
+  };
+}
+async function drainScheduledWork() {
+  // Let the real setImmediate wake and all promise-only fake API calls finish;
+  // never invoke maintenance here, since that would conceal a missing timer.
+  for (let index = 0; index < 3; index++) await new Promise((resolve) => setImmediate(resolve));
 }
 async function syncBooster(f, eligible = true, overrides = {}) {
   if (!Object.hasOwn(overrides, 'observedAt')) f.clock.value += 1;
@@ -542,7 +582,7 @@ async function unknownAssignment(f, { present = true, id = 'redeem1' } = {}) {
     if (present) f.vips.set(userId, f.user(userId));
     throw apiError('Assignment response lost', 502, { deliveryState: 'UNKNOWN' });
   };
-  assert.equal((await f.manager.handleRedemption(f.event(id))).status, 'review');
+  assert.equal((await collectedRedemption(f, f.event(id))).status, 'review');
   delete f.faults.addVip;
 }
 const mutationCount = (f) => f.calls.filter(([method]) => ['addVip', 'removeVip', 'createReward', 'updateReward', 'updateRedemption'].includes(method)).length;
@@ -1313,15 +1353,582 @@ test('Stream Session VIP uses a successful-grant cap and strict reconnect settin
   assert.throws(() => normalizeSettings({ responses: null }));
 });
 
+test('First waits exactly two seconds and neither the handler nor Retry can bypass collection', async () => {
+  const f = await streamFixture();
+  const receivedAt = f.clock.value;
+  const event = f.event();
+  const pending = await f.manager.handleRedemption(event);
+  assert.equal(pending.status, 'pending');
+  assert.equal(+pending.firstCollectionEndsAt, receivedAt + 2000);
+  assert.equal(f.count('addVip'), 0);
+  assert.equal((await f.store.get('redemption', event.id)).phase, undefined);
+  const session = await f.store.get('session', 'current');
+  const quota = await f.store.get('session_quota', `${session.sessionId}:reward1`);
+  assert.equal(+quota.collectionOpenedAt, receivedAt);
+  assert.equal(+quota.collectionEndsAt, receivedAt + 2000);
+  f.clock.value += 1999;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.manager.handleRedemption(event)).status, 'pending');
+  assert.equal((await f.manager.retryRedemption(event.id)).operation.status, 'pending');
+  assert.equal(f.count('addVip'), 0);
+  assert.equal(f.requests.get(event.id).status, 'UNFULFILLED');
+  f.clock.value += 1;
+  assert.equal((await f.manager.handleRedemption(event)).status, 'fulfilled');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.requests.get(event.id).status, 'FULFILLED');
+});
+
+test('First chooses an earlier Twitch redemption arriving late inside the collection window', async () => {
+  const f = await streamFixture();
+  const receivedAt = f.clock.value;
+  const later = f.event('later-arrival-first', '12', new Date(receivedAt - 450));
+  const earlier = f.event('earlier-arrival-second', '11', new Date(receivedAt - 500));
+  const pending = await f.manager.handleRedemption(later);
+  f.clock.value += 1900;
+  const other = await f.manager.handleRedemption(earlier);
+  assert.equal(+other.firstCollectionEndsAt, +pending.firstCollectionEndsAt);
+  assert.equal(f.count('addVip'), 0);
+  f.clock.value = receivedAt + 2000;
+  assert.equal((await f.manager.handleRedemption(later)).status, 'refunded');
+  assert.equal((await f.store.get('redemption', earlier.id)).status, 'fulfilled');
+  assert.equal(f.requests.get(later.id).status, 'CANCELED');
+  assert.deepEqual([...f.vips.keys()], ['11']);
+  assert.deepEqual(f.calls.filter(([method]) => method === 'addVip').map(([, id]) => id), ['11']);
+});
+
+test('an offline or failed stream observation cannot become an immediate First grant through a second live lookup', async () => {
+  for (const initialObservation of ['offline', 'unknown']) {
+    const f = await streamFixture();
+    const live = clone(f.stream.value);
+    const at = f.clock.value;
+    let lookups = 0;
+    f.faults.getStream = () => {
+      lookups += 1;
+      if (lookups === 1 && initialObservation === 'unknown') {
+        throw apiError('Stream observation unavailable', 503, { retryAfterMs: 2000 });
+      }
+      f.stream.value = lookups === 1 ? null : live;
+    };
+    const later = f.event('later', '12', new Date(at - 400));
+    await f.manager.handleRedemption(later);
+    assert.equal(f.count('addVip'), 0, `${initialObservation}: state processing must honor the gate observation`);
+    f.clock.value += 500;
+    const earlier = f.event('earlier', '11', new Date(at - 500));
+    await f.manager.handleRedemption(earlier);
+    assert.equal(f.count('addVip'), 0);
+    const pending = await f.store.get('redemption', earlier.id);
+    f.clock.value = Math.max(at + 2000, +pending.availableAt || 0, +pending.firstCollectionEndsAt || 0);
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal(f.requests.get(earlier.id).status, 'FULFILLED');
+    assert.equal(f.requests.get(later.id).status, 'CANCELED');
+    assert.equal(f.count('addVip'), 1);
+    assert.deepEqual([...f.vips.keys()], ['11']);
+  }
+});
+
+test('a stream transition after First selection cannot use the previous session quota or collection to grant VIP', async () => {
+  for (const path of ['successfulQuota', 'selectedHead']) {
+    const f = await streamFixture();
+    const origin = f.clock.value;
+    let candidate;
+    if (path === 'successfulQuota') {
+      await collectedRedemption(f, f.event('winner-A', '11'));
+      f.clock.value += 100;
+      candidate = f.event('new-B', '12');
+    } else {
+      candidate = f.event('new-B', '12');
+      assert.equal((await f.manager.handleRedemption(candidate)).status, 'pending');
+      f.clock.value += 2000;
+    }
+    const previous = clone(f.stream.value);
+    const previousSessionId = (await f.store.get('session', 'current')).sessionId;
+    const next = { ...previous, id: 'stream-B',
+      started_at: new Date(origin + (path === 'successfulQuota' ? 1000 : -500)).toISOString() };
+    const addsBeforeTransition = f.count('addVip');
+    let lookups = 0;
+    f.faults.getStream = () => { f.stream.value = ++lookups === 1 ? previous : next; };
+    const result = await f.manager.handleRedemption(candidate);
+    assert.equal(result.status, 'pending', `${path}: a changed session must be admitted again`);
+    assert.equal(f.count('addVip'), addsBeforeTransition);
+    assert.equal(lookups, 2);
+    const currentSessionId = (await f.store.get('session', 'current')).sessionId;
+    assert.notEqual(currentSessionId, previousSessionId);
+    const receipt = await f.store.get('redemption', candidate.id);
+    assert.equal(receipt.phase, undefined);
+    assert.equal(receipt.sessionId, undefined);
+    const previousQuota = await f.store.get('session_quota', `${previousSessionId}:reward1`);
+    assert.equal(previousQuota.entries.length, path === 'successfulQuota' ? 1 : 0);
+    assert.equal((await f.store.get('session_quota', `${currentSessionId}:reward1`))?.entries.length || 0, 0);
+
+    // Retry must pass B's own admission. A newly received request still waits
+    // its full collection; a head collected for two seconds may now be due.
+    f.faults.getStream = () => { f.stream.value = next; };
+    const retried = (await f.manager.retryRedemption(candidate.id)).operation;
+    const deadline = +receipt.createdAt + 2000;
+    const currentQuota = await f.store.get('session_quota', `${currentSessionId}:reward1`);
+    assert.equal(+currentQuota.collectionEndsAt, deadline);
+    assert.equal(currentQuota.collectionId, candidate.id);
+    if (deadline > f.clock.value) {
+      assert.equal(retried.status, 'pending');
+      assert.equal(f.count('addVip'), addsBeforeTransition);
+      f.clock.value = deadline - 1;
+      assert.equal((await f.manager.retryRedemption(candidate.id)).operation.status, 'pending');
+      assert.equal(f.count('addVip'), addsBeforeTransition);
+      f.clock.value = deadline;
+      assert.equal((await f.manager.retryRedemption(candidate.id)).operation.status, 'fulfilled');
+    } else assert.equal(retried.status, 'fulfilled');
+    assert.equal(f.count('addVip'), addsBeforeTransition + 1);
+    assert.equal(f.requests.get(candidate.id).status, 'FULFILLED');
+    assert.equal((await f.store.get('grant', '12')).sessionId, currentSessionId);
+    assert.deepEqual((await f.store.get('session_quota', `${currentSessionId}:reward1`)).entries.map((entry) => entry.status), ['successful']);
+  }
+});
+
+test('equal Twitch timestamps use redemption IDs as a stable tie-break independent of arrival order', async () => {
+  for (const order of [['z-redemption', 'a-redemption'], ['a-redemption', 'z-redemption']]) {
+    const f = await streamFixture();
+    const events = {
+      'z-redemption': f.event('z-redemption', '12'),
+      'a-redemption': f.event('a-redemption', '11')
+    };
+    for (const id of order) await f.manager.acceptRedemption(events[id]);
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal(f.count('addVip'), 0);
+    f.clock.value += 2000;
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal((await f.store.get('redemption', 'a-redemption')).status, 'fulfilled');
+    assert.equal((await f.store.get('redemption', 'z-redemption')).status, 'refunded');
+    assert.equal(f.count('addVip'), 1);
+  }
+});
+
+test('First preserves distinct fractional Twitch timestamps within the same JavaScript millisecond', async () => {
+  for (const arrival of [['later', 'earlier'], ['earlier', 'later']]) {
+    const f = await streamFixture();
+    const at = f.clock.value;
+    const sameMillisecond = new Date(at - 500);
+    const events = {
+      later: f.event('a-later', '12', sameMillisecond),
+      earlier: f.event('z-earlier', '11', sameMillisecond)
+    };
+    events.later.redeemed_at = sameMillisecond.toISOString().replace('Z', '000002Z');
+    events.earlier.redeemed_at = sameMillisecond.toISOString().replace('Z', '000001Z');
+    for (const event of Object.values(events)) f.requests.set(event.id, clone(event));
+    for (const key of arrival) await f.manager.acceptRedemption(events[key]);
+    await f.manager.runMaintenance({ scan: false });
+    f.clock.value += 2000;
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal(f.requests.get('z-earlier').status, 'FULFILLED');
+    assert.equal(f.requests.get('a-later').status, 'CANCELED');
+    assert.deepEqual([...f.vips.keys()], ['11']);
+    assert.equal(f.count('addVip'), 1);
+  }
+});
+
+test('First opens a fresh collection after all prior entrants definitely fail without resetting an active batch', async () => {
+  for (const gap of [0, 60000]) {
+    const f = await streamFixture();
+    const failed = f.event('previous-ineligible', '10');
+    f.vips.set('10', f.user('10'));
+    await f.manager.handleRedemption(failed);
+    f.clock.value += 2000;
+    assert.equal((await f.manager.handleRedemption(failed)).status, 'refunded');
+    f.clock.value += gap;
+    const receivedAt = f.clock.value;
+    const later = f.event('new-later', '12', new Date(receivedAt - 499));
+    const earlier = f.event('new-earlier', '11', new Date(receivedAt - 500));
+    const pending = await f.manager.handleRedemption(later);
+    assert.equal(pending.status, 'pending');
+    assert.equal(+pending.firstCollectionEndsAt, receivedAt + 2000);
+    f.clock.value += 1900;
+    await f.manager.handleRedemption(failed);
+    await f.manager.handleRedemption(later);
+    const other = await f.manager.handleRedemption(earlier);
+    assert.equal(+other.firstCollectionEndsAt, receivedAt + 2000);
+    assert.equal(f.count('addVip'), 0);
+    f.clock.value += 100;
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal(f.requests.get(earlier.id).status, 'FULFILLED');
+    assert.equal(f.requests.get(later.id).status, 'CANCELED');
+    assert.equal(f.count('addVip'), 1);
+    assert.equal(f.vips.has('10'), true);
+  }
+});
+
+test('duplicate concurrent First deliveries preserve the deadline and grant and settle each receipt once', async () => {
+  const f = await streamFixture({ responses: enabledResponses() });
+  const receivedAt = f.clock.value;
+  const earlier = f.event('a-first', '11', new Date(receivedAt - 500));
+  const later = f.event('b-second', '12', new Date(receivedAt - 499));
+  await Promise.all(Array.from({ length: 30 }, (_, index) => f.manager.handleRedemption(index % 2 ? earlier : later)));
+  assert.equal((await f.store.list('redemption')).length, 2);
+  assert.equal(f.count('addVip'), 0);
+  f.clock.value += 1000;
+  await Promise.all([f.manager.acceptRedemption(later), f.manager.retryRedemption(earlier.id)]);
+  assert.equal(+(await f.store.get('redemption', earlier.id)).firstCollectionEndsAt, receivedAt + 2000);
+  f.clock.value += 1000;
+  await Promise.all(Array.from({ length: 20 }, (_, index) => f.manager.handleRedemption(index % 2 ? earlier : later)));
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('updateRedemption'), 2);
+  assert.equal(f.requests.get(earlier.id).status, 'FULFILLED');
+  assert.equal(f.requests.get(later.id).status, 'CANCELED');
+  assert.equal((await f.store.list('notice')).length, 2);
+  assert.equal(new Set(f.notices.map((notice) => notice.key)).size, f.notices.length);
+});
+
+test('First remains chronological across 72 delivery, duplication, and processing interleavings', async () => {
+  const permutations = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  let scenario = 0;
+  for (const tied of [false, true]) {
+    for (const arrival of permutations) {
+      for (const ingress of ['queue', 'handler']) {
+        for (const processing of ['maintenance', 'handler', 'retry']) {
+          const f = await streamFixture();
+          const receivedAt = f.clock.value;
+          const events = ['a-first', 'b-second', 'c-third'].map((id, index) =>
+            f.event(id, String(11 + index), new Date(receivedAt - 500 + (tied ? 0 : index))));
+          for (const index of arrival) {
+            const run = ingress === 'queue' ? f.manager.acceptRedemption : f.manager.handleRedemption;
+            await Promise.all([run(events[index]), run(events[index])]);
+            f.clock.value += 200;
+          }
+          assert.equal(f.count('addVip'), 0, `scenario ${scenario}: collection is open`);
+          f.clock.value = receivedAt + 2000;
+          if (processing === 'handler') await f.manager.handleRedemption(events[2]);
+          else if (processing === 'retry') await f.manager.retryRedemption(events[2].id);
+          await f.manager.runMaintenance({ scan: false });
+          assert.equal((await f.store.get('redemption', events[0].id)).status, 'fulfilled', `scenario ${scenario}: earliest wins`);
+          assert.deepEqual(events.map((event) => f.requests.get(event.id).status), ['FULFILLED', 'CANCELED', 'CANCELED']);
+          assert.deepEqual([...f.vips.keys()], ['11']);
+          assert.equal(f.count('addVip'), 1);
+          assert.equal(f.count('updateRedemption'), 3);
+          scenario += 1;
+        }
+      }
+    }
+  }
+  assert.equal(scenario, 72);
+});
+
+test('a transient failure before First reserves a slot keeps the earliest request ahead during backoff', async () => {
+  for (const failure of ['getRedemption', 'getVip']) {
+    const f = await streamFixture();
+    const at = f.clock.value;
+    const earlier = f.event('first', '11', new Date(at - 500));
+    const later = f.event('second', '12', new Date(at - 499));
+    await f.manager.acceptRedemption(later);
+    await f.manager.acceptRedemption(earlier);
+    f.faults[failure] = (...args) => {
+      if ((failure === 'getRedemption' && args[1] === earlier.id) || (failure === 'getVip' && args[0] === '11')) {
+        throw apiError('Temporary eligibility lookup failure', 503, { retryAfterMs: 60000 });
+      }
+    };
+    await f.manager.runMaintenance({ scan: false });
+    f.clock.value += 2000;
+    await f.manager.runMaintenance({ scan: false });
+    const saved = await f.store.get('redemption', earlier.id);
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.phase, undefined);
+    assert.equal(+saved.availableAt > f.clock.value, true);
+    assert.equal(f.count('addVip'), 0);
+    await f.manager.handleRedemption(later);
+    await f.manager.retryRedemption(later.id);
+    await f.restart().runMaintenance({ scan: false });
+    assert.equal(f.count('addVip'), 0, `${failure}: a later request must not bypass earlier backoff`);
+    delete f.faults[failure];
+    f.clock.value = +saved.availableAt;
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal((await f.store.get('redemption', earlier.id)).status, 'fulfilled');
+    assert.equal((await f.store.get('redemption', later.id)).status, 'refunded');
+    assert.deepEqual([...f.vips.keys()], ['11']);
+  }
+});
+
+test('First skips an ineligible or definitely failed earliest entrant and grants the next eligible entrant', async () => {
+  for (const failure of ['alreadyVip', 'assignmentFailure']) {
+    const f = await streamFixture();
+    const at = f.clock.value;
+    const earlier = f.event('first', '11', new Date(at - 500));
+    const later = f.event('second', '12', new Date(at - 499));
+    if (failure === 'alreadyVip') f.vips.set('11', f.user('11'));
+    else f.faults.addVip = (id) => { if (id === '11') throw apiError('Definite rejection', 409); };
+    await f.manager.acceptRedemption(later);
+    await f.manager.acceptRedemption(earlier);
+    await f.manager.runMaintenance({ scan: false });
+    f.clock.value += 2000;
+    await f.manager.runMaintenance({ scan: false });
+    assert.equal(f.requests.get(earlier.id).status, 'CANCELED');
+    assert.equal(f.requests.get(later.id).status, 'FULFILLED');
+    assert.equal(f.vips.has('12'), true);
+    assert.equal(f.count('addVip'), failure === 'alreadyVip' ? 1 : 2);
+    const reward = (await f.manager.getState()).rewards[0];
+    assert.equal(reward.sessionSuccessful, 1);
+    assert.equal(reward.sessionReserved, 0);
+  }
+});
+
+test('an unknown First assignment holds its slot through refunds and restart until absence is confirmed', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const earlier = f.event('first', '11', new Date(at - 500));
+  const later = f.event('second', '12', new Date(at - 499));
+  f.faults.addVip = (id) => {
+    if (id === '11') { f.vips.set(id, f.user(id)); throw apiError('Acknowledgement lost', 502, { deliveryState: 'UNKNOWN' }); }
+  };
+  await f.manager.acceptRedemption(later);
+  await f.manager.acceptRedemption(earlier);
+  await f.manager.runMaintenance({ scan: false });
+  f.clock.value += 2000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', earlier.id)).status, 'review');
+  assert.equal(f.requests.get(later.id).status, 'CANCELED');
+  assert.equal(f.count('addVip'), 1);
+  await f.manager.rejectRedemption(earlier.id);
+  delete f.faults.addVip;
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', earlier.id)).sessionQuotaHeld, true);
+  const third = f.event('third', '13', new Date(at - 600));
+  assert.equal((await f.manager.handleRedemption(third)).failureReason, 'sessionLimit');
+  assert.deepEqual([...f.vips.keys()], ['11']);
+  assert.equal(f.count('addVip'), 1);
+  await f.manager.revoke('11');
+  await f.manager.verifyRedemption(earlier.id);
+  assert.equal((await f.store.get('redemption', earlier.id)).sessionQuotaHeld, false);
+  f.clock.value += 1;
+  const fourth = f.event('fourth', '14');
+  assert.equal((await f.manager.handleRedemption(fourth)).status, 'pending');
+  f.clock.value += 2000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.requests.get(fourth.id).status, 'FULFILLED');
+  assert.deepEqual([...f.vips.keys()], ['14']);
+});
+
+test('pause and refund failures cannot award a second First winner while recovery is pending', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const earlier = f.event('first', '11', new Date(at - 500));
+  const later = f.event('second', '12', new Date(at - 499));
+  f.faults.updateReward = () => { throw apiError('Pause unavailable', 503); };
+  f.faults.updateRedemption = (_reward, _id, status) => {
+    if (status === 'CANCELED') throw apiError('Refund unavailable', 503, { deliveryState: 'UNKNOWN' });
+  };
+  await f.manager.acceptRedemption(later);
+  await f.manager.acceptRedemption(earlier);
+  await f.manager.runMaintenance({ scan: false });
+  f.clock.value += 2000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('redemption', earlier.id)).status, 'fulfilled');
+  assert.equal((await f.store.get('redemption', later.id)).status, 'refund_pending');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.rewards.get('reward1').is_paused, false);
+  await f.restart().handleRedemption(f.event('third', '13'));
+  assert.equal(f.count('addVip'), 1);
+  delete f.faults.updateReward;
+  delete f.faults.updateRedemption;
+  f.clock.value += 60000;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.requests.get(later.id).status, 'CANCELED');
+  assert.equal(f.requests.get('third').status, 'CANCELED');
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  assert.deepEqual([...f.vips.keys()], ['11']);
+});
+
+test('First collection deadlines and committed quotas survive duplicate delivery and restart', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const later = f.event('second', '12', new Date(at - 499));
+  const earlier = f.event('first', '11', new Date(at - 500));
+  const pending = await f.manager.handleRedemption(later);
+  f.clock.value += 900;
+  const repeated = await f.restart().handleRedemption(later);
+  assert.equal(+repeated.firstCollectionEndsAt, +pending.firstCollectionEndsAt);
+  await f.manager.acceptRedemption(earlier);
+  f.clock.value = at + 1999;
+  assert.equal((await f.manager.retryRedemption(later.id)).operation.status, 'pending');
+  assert.equal(f.count('addVip'), 0);
+  f.clock.value += 1;
+  await f.manager.runMaintenance({ scan: false });
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('updateRedemption'), 2);
+  assert.equal(f.requests.get(earlier.id).status, 'FULFILLED');
+  const session = await f.store.get('session', 'current');
+  const quota = await f.store.get('session_quota', `${session.sessionId}:reward1`);
+  assert.equal(+quota.collectionEndsAt, at + 2000);
+  assert.deepEqual(quota.entries.map((entry) => entry.status), ['successful']);
+});
+
+test('the production queue path wakes at the First deadline without waiting for the 30-second poll', async (t) => {
+  const f = await streamFixture({ collectionTimers: controlledCollectionTimers });
+  t.after(() => f.manager.stop());
+  await f.manager.start();
+  await drainScheduledWork();
+  const at = f.clock.value;
+  await f.manager.acceptRedemption(f.event());
+  await drainScheduledWork();
+  assert.deepEqual(f.collectionTimers.deadlines(), [at + 2000]);
+  f.collectionTimers.advance(1999);
+  await drainScheduledWork();
+  assert.equal(f.count('addVip'), 0);
+  f.collectionTimers.advance(1);
+  await drainScheduledWork();
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.requests.get('redeem1').status, 'FULFILLED');
+  assert.equal(f.clock.value, at + 2000);
+});
+
+test('restart cancels the old First wake and arms only the remaining collection time', async (t) => {
+  const f = await streamFixture({ collectionTimers: controlledCollectionTimers });
+  t.after(() => f.manager.stop());
+  const at = f.clock.value;
+  await f.manager.start();
+  await drainScheduledWork();
+  await f.manager.acceptRedemption(f.event());
+  await drainScheduledWork();
+  f.collectionTimers.advance(1500);
+  await f.restart().start();
+  await drainScheduledWork();
+  assert.deepEqual(f.collectionTimers.deadlines(), [at + 2000]);
+  f.collectionTimers.advance(499);
+  await drainScheduledWork();
+  assert.equal(f.count('addVip'), 0);
+  f.collectionTimers.advance(1);
+  await drainScheduledWork();
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.requests.get('redeem1').status, 'FULFILLED');
+});
+
+test('a First receipt accepted during in-flight maintenance still schedules its collection deadline', { timeout: 5000 }, async (t) => {
+  const f = await streamFixture({ collectionTimers: controlledCollectionTimers });
+  let release;
+  let entered;
+  t.after(async () => { if (release) release(); await f.manager.stop(); });
+  const inLookup = new Promise((resolve) => { entered = resolve; });
+  const blocked = new Promise((resolve) => { release = resolve; });
+  let once = true;
+  f.faults.getStream = async () => { if (once) { once = false; entered(); await blocked; } };
+  await f.manager.start();
+  await inLookup;
+  const at = f.clock.value;
+  await f.manager.acceptRedemption(f.event());
+  release();
+  await drainScheduledWork();
+  assert.deepEqual(f.collectionTimers.deadlines(), [at + 2000]);
+  f.collectionTimers.advance(2000);
+  await drainScheduledWork();
+  assert.equal(f.requests.get('redeem1').status, 'FULFILLED');
+  assert.equal(f.count('addVip'), 1);
+});
+
+test('a chronological First winner outside the 100-receipt maintenance batch cannot be omitted', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  for (let index = 0; index < 125; index++) {
+    await f.manager.acceptRedemption(f.event(`later-${String(index).padStart(3, '0')}`, String(index + 100), new Date(at - 800 + index)));
+  }
+  await f.manager.acceptRedemption(f.event('chronological-first', '11', new Date(at - 900)));
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.count('addVip'), 0);
+  f.clock.value += 2000;
+  for (let pass = 0; pass < 3; pass++) await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.requests.get('chronological-first').status, 'FULFILLED');
+  assert.equal([...f.requests.values()].filter((row) => row.status === 'CANCELED').length, 125);
+  assert.equal(f.count('addVip'), 1);
+  assert.deepEqual([...f.vips.keys()], ['11']);
+});
+
+test('a late earlier Twitch timestamp never steals a First winner whose VIP was already committed', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const winner = f.event('already-won', '12', new Date(at - 400));
+  await f.manager.handleRedemption(winner);
+  f.clock.value += 2000;
+  assert.equal((await f.manager.handleRedemption(winner)).status, 'fulfilled');
+  f.clock.value += 1;
+  const delayed = f.event('late-earlier', '11', new Date(at - 500));
+  assert.equal((await f.manager.handleRedemption(delayed)).failureReason, 'sessionLimit');
+  assert.equal(f.requests.get(delayed.id).status, 'CANCELED');
+  assert.equal(f.requests.get(winner.id).status, 'FULFILLED');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('removeVip'), 0);
+  assert.deepEqual([...f.vips.keys()], ['12']);
+});
+
+test('an earlier receipt arriving while the selected First Add is in flight cannot steal its reserved slot', { timeout: 5000 }, async (t) => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const selected = f.event('selected', '12', new Date(at - 400));
+  let enter;
+  let release;
+  const entered = new Promise((resolve) => { enter = resolve; });
+  const blocked = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  f.faults.addVip = async () => { enter(); await blocked; };
+  await f.manager.handleRedemption(selected);
+  f.clock.value += 2000;
+  const assigning = f.manager.handleRedemption(selected);
+  await entered;
+  const session = await f.store.get('session', 'current');
+  assert.deepEqual((await f.store.get('session_quota', `${session.sessionId}:reward1`)).entries.map((entry) => entry.status), ['reserved']);
+  const delayed = f.event('late-earlier', '11', new Date(at - 500));
+  await f.manager.acceptRedemption(delayed);
+  const competing = f.manager.handleRedemption(delayed);
+  release();
+  await Promise.all([assigning, competing]);
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.requests.get(selected.id).status, 'FULFILLED');
+  assert.equal(f.requests.get(delayed.id).status, 'CANCELED');
+  assert.equal(f.count('addVip'), 1);
+  assert.deepEqual([...f.vips.keys()], ['12']);
+});
+
+test('a legacy prepared First reservation keeps priority over an earlier timestamp after upgrade', async () => {
+  const f = await streamFixture();
+  const at = f.clock.value;
+  const reserved = f.event('reserved', '12', new Date(at - 400));
+  f.faults.addVip = () => { throw apiError('Add rate limit', 429, { retryable: true, retryAfterMs: 60000 }); };
+  await f.manager.handleRedemption(reserved);
+  f.clock.value += 2000;
+  assert.equal((await f.manager.handleRedemption(reserved)).status, 'granting');
+  const saved = await f.store.get('redemption', reserved.id);
+  const session = await f.store.get('session', 'current');
+  await f.store.set('redemption', reserved.id, { firstCollectionEndsAt: undefined });
+  await f.store.set('session_quota', `${session.sessionId}:reward1`, { collectionOpenedAt: undefined, collectionEndsAt: undefined });
+  await f.restart().handleRedemption(f.event('late-earlier', '11', new Date(at - 500)));
+  assert.equal(f.requests.get('late-earlier').status, 'CANCELED');
+  assert.equal(f.count('addVip'), 1);
+  delete f.faults.addVip;
+  f.clock.value = +saved.availableAt;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.requests.get(reserved.id).status, 'FULFILLED');
+  assert.deepEqual([...f.vips.keys()], ['12']);
+  assert.equal(f.count('addVip'), 2);
+});
+
+test('First collection does not delay rewards allowing multiple winners or manual session grants', async () => {
+  const f = await streamFixture({ maxPerStream: 2 });
+  const at = f.clock.value;
+  assert.equal((await f.manager.handleRedemption(f.event('first', '11'))).status, 'fulfilled');
+  assert.equal((await f.manager.handleRedemption(f.event('second', '12'))).status, 'fulfilled');
+  assert.equal((await f.manager.handleRedemption(f.event('third', '13'))).failureReason, 'sessionLimit');
+  assert.equal(f.clock.value, at);
+  assert.equal(f.count('addVip'), 2);
+  const manual = await streamFixture();
+  await manual.manager.grant({ username: 'viewer11', vipType: 'stream_session' });
+  assert.equal(manual.count('addVip'), 1);
+  assert.equal((await manual.manager.getState()).rewards[0].sessionSuccessful, 0);
+});
+
 test('the first stream-session winner has no clock expiry and later requests refund', async () => {
   const f = await streamFixture();
-  const result = await f.manager.handleRedemption(f.event());
+  const result = await collectedRedemption(f, f.event());
   assert.equal(result.status, 'fulfilled');
   assert.equal(result.vipType, 'stream_session');
   const grant = await f.store.get('grant', '11');
   assert.equal(grant.expiresAt, null);
   assert.ok(grant.sessionId);
-  const second = await f.manager.handleRedemption(f.event('redeem2', '12'));
+  const second = await collectedRedemption(f, f.event('redeem2', '12'));
   assert.equal(second.status, 'refunded');
   assert.equal(second.failureReason, 'sessionLimit');
   const state = await f.manager.getState();
@@ -1337,11 +1944,11 @@ test('ineligible viewers and definite assignment failures do not consume a winne
     const f = await streamFixture();
     if (kind === 'alreadyVip') f.vips.set('11', f.user('11'));
     else f.faults.addVip = (id) => { if (id === '11') throw apiError('No available slots', 409); };
-    assert.equal((await f.manager.handleRedemption(f.event())).status, 'refunded');
+    assert.equal((await collectedRedemption(f, f.event())).status, 'refunded');
     const before = await f.manager.getState();
     assert.equal(before.rewards[0].sessionSuccessful, 0);
     assert.equal(before.rewards[0].sessionReserved, 0);
-    assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).status, 'fulfilled');
+    assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'fulfilled');
     assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
   }
 });
@@ -1349,15 +1956,15 @@ test('ineligible viewers and definite assignment failures do not consume a winne
 test('refunding an ambiguous assignment keeps its slot until VIP absence is confirmed', async () => {
   const f = await streamFixture();
   f.faults.addVip = (id) => { if (id === '11') { f.vips.set(id, f.user(id)); throw apiError('Lost acknowledgement', 502, { deliveryState: 'UNKNOWN' }); } };
-  assert.equal((await f.manager.handleRedemption(f.event())).status, 'review');
+  assert.equal((await collectedRedemption(f, f.event())).status, 'review');
   assert.equal((await f.manager.getState()).rewards[0].sessionReserved, 1);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).failureReason, 'sessionLimit');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).failureReason, 'sessionLimit');
   assert.equal((await f.manager.rejectRedemption('redeem1')).operation.status, 'refunded');
   assert.equal(f.vips.has('11'), true);
   assert.equal((await f.store.get('redemption', 'redeem1')).sessionQuotaHeld, true);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem3', '13'))).failureReason, 'sessionLimit');
+  assert.equal((await collectedRedemption(f, f.event('redeem3', '13'))).failureReason, 'sessionLimit');
   await f.manager.revoke('11');
-  assert.equal((await f.manager.handleRedemption(f.event('redeem4', '14'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('redeem4', '14'))).status, 'fulfilled');
   assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
   assert.equal((await f.store.get('redemption', 'redeem1')).sessionQuotaHeld, false);
 });
@@ -1381,7 +1988,7 @@ test('confirming an uncertain stream assignment consumes its reserved slot exact
 
 test('offline ingress is DB-only and the recorded grace deadline survives settings changes', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   f.clock.value += 1000;
   f.offline();
   const event = { type: 'stream.offline', event: { broadcaster_user_id: '99' }, timestamp: new Date(f.clock.value).toISOString(), messageId: 'offline-1' };
@@ -1410,7 +2017,7 @@ test('offline ingress is DB-only and the recorded grace deadline survives settin
 
 test('a short reconnect keeps the same winner and logical stream session', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const original = (await f.store.get('grant', '11')).sessionId;
   f.clock.value += 60000;
   f.offline();
@@ -1420,17 +2027,17 @@ test('a short reconnect keeps the same winner and logical stream session', async
   await f.restart().runMaintenance({ scan: false });
   assert.equal((await f.store.get('session', 'current')).sessionId, original);
   assert.equal(f.vips.has('11'), true);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).failureReason, 'sessionLimit');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).failureReason, 'sessionLimit');
   assert.equal(f.count('removeVip'), 0);
 });
 
 test('session winner count survives removal but a later stream opens a new winner slot', async () => {
   const f = await streamFixture();
   await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const oldSession = (await f.store.get('grant', '11')).sessionId;
   await f.manager.revoke('11');
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).failureReason, 'sessionLimit');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).failureReason, 'sessionLimit');
   f.clock.value += 60000;
   f.offline();
   await f.manager.runMaintenance({ scan: false });
@@ -1439,12 +2046,12 @@ test('session winner count survives removal but a later stream opens a new winne
   await f.manager.runMaintenance({ scan: false });
   assert.notEqual((await f.store.get('session', 'current')).sessionId, oldSession);
   assert.equal(f.rewards.get('reward1').is_paused, false);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem3', '13'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('redeem3', '13'))).status, 'fulfilled');
 });
 
 test('stream API errors never become offline evidence or revoke the current winner', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   f.clock.value += 86400000;
   f.faults.getStream = () => { throw apiError('Twitch unavailable', 503); };
   await f.restart().runMaintenance({ scan: false });
@@ -1455,14 +2062,14 @@ test('stream API errors never become offline evidence or revoke the current winn
   assert.equal(state.session.status, 'unknown');
   assert.equal(state.session.verified, false);
   assert.equal(state.rewards[0].autoPausedReason, 'unknown');
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).status, 'pending');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'pending');
   assert.equal(f.count('addVip'), 1);
 });
 
 test('restart detects a missed stream transition and removes only its old session winner', async () => {
   const f = await streamFixture();
   f.vips.set('12', f.user('12'));
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const oldSession = (await f.store.get('grant', '11')).sessionId;
   f.clock.value += 3600000;
   f.live('101', f.clock.value - 60000);
@@ -1471,7 +2078,7 @@ test('restart detects a missed stream transition and removes only its old sessio
   assert.equal(f.vips.has('11'), false);
   assert.equal(f.vips.has('12'), true);
   assert.equal((await f.store.get('session_archive', oldSession)).status, 'ended');
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '13'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '13'))).status, 'fulfilled');
 });
 
 test('a redemption from an offline gap or previous stream cannot transfer to the new session', async () => {
@@ -1486,10 +2093,10 @@ test('a redemption from an offline gap or previous stream cannot transfer to the
   f.clock.value += 60000;
   f.live('101', f.clock.value);
   await f.manager.runMaintenance({ scan: false });
-  assert.equal((await f.manager.handleRedemption(old)).status, 'refunded');
-  assert.equal((await f.manager.handleRedemption(gap)).status, 'refunded');
+  assert.equal((await collectedRedemption(f, old)).status, 'refunded');
+  assert.equal((await collectedRedemption(f, gap)).status, 'refunded');
   assert.equal(f.count('addVip'), 0);
-  assert.equal((await f.manager.handleRedemption(f.event('new', '13'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('new', '13'))).status, 'fulfilled');
 });
 
 test('an uncertain assignment cannot be confirmed into a later stream', async () => {
@@ -1509,14 +2116,14 @@ test('an uncertain assignment cannot be confirmed into a later stream', async ()
   await f.manager.rejectRedemption('redeem1');
   assert.equal(f.vips.has('11'), true);
   delete f.faults.addVip;
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'fulfilled');
 });
 
 test('a delayed prepared session assignment refunds if its original session ends', async () => {
   const f = await streamFixture();
   await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
   f.faults.addVip = () => { throw apiError('Rate limit', 429, { retryable: true, retryAfterMs: 60000 }); };
-  assert.equal((await f.manager.handleRedemption(f.event())).status, 'granting');
+  assert.equal((await collectedRedemption(f, f.event())).status, 'granting');
   assert.equal((await f.manager.getState()).rewards[0].sessionReserved, 1);
   delete f.faults.addVip;
   f.clock.value += 60000;
@@ -1535,7 +2142,7 @@ test('a session grant checkpoint repairs quota without adding VIP twice', async 
       once = false; throw new Error('Quota checkpoint unavailable');
     }
   };
-  await assert.rejects(f.manager.handleRedemption(f.event()), /checkpoint/);
+  await assert.rejects(collectedRedemption(f, f.event()), /checkpoint/);
   assert.equal((await f.store.get('grant', '11')).managed, true);
   f.store.fault = null;
   await f.restart().runMaintenance({ scan: false });
@@ -1549,7 +2156,7 @@ test('a session grant checkpoint repairs quota without adding VIP twice', async 
 test('an archived end cannot be revived after losing the current-session checkpoint', async () => {
   const f = await streamFixture();
   await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const original = await f.store.get('session', 'current');
   f.clock.value += 60000;
   f.offline();
@@ -1567,7 +2174,7 @@ test('an archived end cannot be revived after losing the current-session checkpo
   assert.notEqual(current.sessionId, original.sessionId);
   assert.equal(current.status, 'live');
   assert.equal(f.vips.has('11'), false);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).status, 'fulfilled');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'fulfilled');
 });
 
 test('manual Stream Session VIP and Make Permanent retain explicit administrative control', async () => {
@@ -1635,9 +2242,9 @@ test('response-only edits never republish Twitch fields or disturb an external p
 
 test('existing Stream Session VIP rejects other reward types with its specific response', async () => {
   const f = await streamFixture({ responses: enabledResponses() });
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   await f.manager.updateReward('reward1', { vipType: 'permanent', title: 'Permanent VIP' });
-  const result = await f.manager.handleRedemption(f.event('redeem2'));
+  const result = await collectedRedemption(f, f.event('redeem2'));
   assert.equal(result.failureReason, 'alreadySession');
   assert.equal(result.status, 'refunded');
   await f.manager.flushResponseNotices();
@@ -1649,9 +2256,9 @@ test('existing Stream Session VIP rejects other reward types with its specific r
 test('stream API backoff is shared by forced admissions and pending EventSub hints', async () => {
   const f = await streamFixture();
   f.faults.getStream = () => { throw apiError('Get Streams rate limit', 429, { retryAfterMs: 60000 }); };
-  assert.equal((await f.manager.handleRedemption(f.event())).status, 'pending');
+  assert.equal((await collectedRedemption(f, f.event())).status, 'pending');
   assert.equal(+(await f.store.get('redemption', 'redeem1')).availableAt, f.clock.value + 60000);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).status, 'pending');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).status, 'pending');
   await f.manager.acceptStreamEvent({ type: 'stream.online', event: { broadcaster_user_id: '99', id: '100' },
     timestamp: new Date(f.clock.value).toISOString(), messageId: 'online-during-backoff' });
   await f.manager.runMaintenance({ scan: false });
@@ -1661,14 +2268,19 @@ test('stream API backoff is shared by forced admissions and pending EventSub hin
   assert.equal(f.count('addVip'), 0);
   f.clock.value += 1;
   delete f.faults.getStream;
-  assert.equal((await f.manager.handleRedemption(f.event('redeem3', '13'))).status, 'fulfilled');
-  assert.equal(f.count('getStream'), 2);
+  // Recovery must honor the older queued contender, even when a newer handler
+  // call is what wakes processing after the shared stream API backoff.
+  assert.equal((await collectedRedemption(f, f.event('redeem3', '13'))).status, 'refunded');
+  assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
+  assert.equal((await f.manager.retryRedemption('redeem2')).operation.status, 'refunded');
+  assert.equal(f.count('addVip'), 1);
+  assert.equal(f.count('getStream') > 1, true);
 });
 
 test('stream success preflight suppresses offline or replacement-session announcements without mutations', async () => {
   for (const scenario of ['offline', 'newStream']) {
     const f = await streamFixture({ responses: enabledResponses() });
-    await f.manager.handleRedemption(f.event());
+    await collectedRedemption(f, f.event());
     const sessionId = (await f.store.get('session', 'current')).sessionId;
     const mutations = f.count('updateReward') + f.count('removeVip') + f.count('updateRedemption');
     if (scenario === 'offline') f.offline();
@@ -1685,13 +2297,13 @@ test('stream success preflight suppresses offline or replacement-session announc
 
 test('unknown stream status defers success chat and shares its retry deadline with grants', async () => {
   const f = await streamFixture({ responses: enabledResponses() });
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   f.faults.getStream = () => { throw apiError('Get Streams rate limit', 429, { retryAfterMs: 60000 }); };
   await f.manager.flushResponseNotices();
   assert.equal((await f.store.get('notice', 'redeem1:success')).status, 'pending');
   assert.equal((await f.store.get('redemption', 'redeem1')).status, 'fulfilled');
   const count = f.count('getStream');
-  await f.manager.handleRedemption(f.event('redeem2', '12'));
+  await collectedRedemption(f, f.event('redeem2', '12'));
   assert.equal(f.count('getStream'), count);
   assert.equal(f.vips.has('11'), true);
   assert.equal(f.notices.length, 0);
@@ -1700,7 +2312,7 @@ test('unknown stream status defers success chat and shares its retry deadline wi
 test('rolling back a delivered stream winner does not reopen its successful-grant quota', async () => {
   const f = await streamFixture();
   f.faults.updateRedemption = () => { throw apiError('Queue unavailable', 503, { deliveryState: 'UNKNOWN' }); };
-  assert.equal((await f.manager.handleRedemption(f.event())).status, 'fulfill_pending');
+  assert.equal((await collectedRedemption(f, f.event())).status, 'fulfill_pending');
   f.requests.get('redeem1').status = 'CANCELED';
   delete f.faults.updateRedemption;
   f.clock.value += 30000;
@@ -1708,13 +2320,13 @@ test('rolling back a delivered stream winner does not reopen its successful-gran
   assert.equal(f.vips.has('11'), false);
   assert.equal((await f.store.get('redemption', 'redeem1')).status, 'refunded');
   assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
-  assert.equal((await f.manager.handleRedemption(f.event('redeem2', '12'))).failureReason, 'sessionLimit');
+  assert.equal((await collectedRedemption(f, f.event('redeem2', '12'))).failureReason, 'sessionLimit');
 });
 
 test('a longer explicit Twitch cooldown is not shortened to the local default backoff', async () => {
   const f = await streamFixture();
   f.faults.getStream = () => { throw apiError('Extended rate limit', 429, { retryAfterMs: 1800000 }); };
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   assert.equal(+(await f.store.get('session_monitor', 'current')).retryAt, f.clock.value + 1800000);
   assert.equal(+(await f.store.get('redemption', 'redeem1')).availableAt, f.clock.value + 1800000);
   f.clock.value += 900000;
@@ -1834,7 +2446,7 @@ test('stopping Booster VIP does not shorten a still-valid Temporary VIP', async 
 test('session end preserves an active Booster without reopening the successful-grant quota', async () => {
   const f = await streamFixture();
   await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const sessionId = (await f.store.get('grant', '11')).sessionId;
   await syncBooster(f);
   f.clock.value += 60000;
@@ -2351,7 +2963,7 @@ test('VIP info selects Temporary VIP then Booster coverage after its original cl
 
 test('VIP info gives Stream Session VIP no invented expiry or fixed duration', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const info = await readVipInfoWithoutChanges(f);
   assert.equal(info.type, 'stream_session');
   assert.equal(info.status, 'active');
@@ -2363,7 +2975,7 @@ test('VIP info gives Stream Session VIP no invented expiry or fixed duration', a
 
 test('VIP info treats reconnect grace as conditional and never closes the session by reading it', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   f.clock.value += 1000;
   f.offline();
   await f.manager.acceptStreamEvent({ type: 'stream.offline', event: { broadcaster_user_id: '99' },
@@ -2386,7 +2998,7 @@ test('VIP info treats reconnect grace as conditional and never closes the sessio
 
 test('VIP info recognizes an archived ended session while its badge awaits removal', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const session = await f.store.get('session', 'current');
   await f.store.set('session_archive', session.sessionId, { ...session, status: 'ended', endedAt: new Date(f.clock.value) });
   const info = await readVipInfoWithoutChanges(f);
@@ -2400,7 +3012,7 @@ test('VIP info recognizes an archived ended session while its badge awaits remov
 test('VIP info keeps failed or stale stream checks explicitly unknown', async () => {
   for (const scenario of ['missing', 'failed', 'stale']) {
     const f = await streamFixture();
-    await f.manager.handleRedemption(f.event());
+    await collectedRedemption(f, f.event());
     if (scenario === 'missing') f.store.docs.delete('session:current');
     else if (scenario === 'failed') await f.store.set('session_monitor', 'current', { verified: false, lastError: 'private API error' });
     else f.clock.value += 120001;
@@ -2467,7 +3079,7 @@ test('VIP info distinguishes Booster removal grace and elapsed grace without rem
 
 test('VIP info cannot use a fresh current monitor to revive a stale archived stream session', async () => {
   const f = await streamFixture();
-  await f.manager.handleRedemption(f.event());
+  await collectedRedemption(f, f.event());
   const session = await f.store.get('session', 'current');
   await f.store.set('session_archive', session.sessionId, session);
   f.clock.value += 180000;
