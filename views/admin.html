@@ -1145,7 +1145,7 @@
         <button id="vipRewardsTab" class="secondary" type="button" role="tab" aria-controls="vipRewardsView" aria-selected="false">Channel Point Rewards</button>
         <button id="vipBoostersTab" class="secondary" type="button" role="tab" aria-controls="vipBoostersView" aria-selected="false">Booster VIP</button>
         <button id="vipRedemptionsTab" class="secondary" type="button" role="tab" aria-controls="vipRedemptionsView" aria-selected="false">Redemptions &amp; Recovery</button>
-        <button id="vipSettingsTab" class="secondary" type="button" role="tab" aria-controls="vipSettingsView" aria-selected="false">Responses &amp; Settings</button>
+        <button id="vipSettingsTab" class="secondary" type="button" role="tab" aria-controls="vipSettingsView" aria-selected="false">Responses</button>
       </div>
 
       <section id="vipMembersView" class="vip-subview" role="tabpanel" aria-labelledby="vipMembersTab">
@@ -1203,14 +1203,7 @@
         <div id="vipBoosterUpdatedAt" class="detail"></div>
       </section>
       <section id="vipSettingsView" class="vip-subview" role="tabpanel" aria-labelledby="vipSettingsTab" hidden>
-        <div class="vip-section-heading"><div><h4>Responses &amp; Settings</h4></div></div>
-        <form id="vipSettingsForm" class="vip-settings-card">
-          <h4>Stream session timing</h4>
-          <label class="vip-grace-field" for="vipReconnectGraceMinutes"><span class="help-title" tabindex="0" role="button" data-help="A reconnect within this window keeps the session, its VIPs, and its quota. After continuous offline time reaches the limit, the session ends. Changes apply to future disconnects; 0 disables grace." aria-label="Disconnect grace (minutes) help">Disconnect grace (minutes)</span><input id="vipReconnectGraceMinutes" type="number" min="0" max="60" step="1" value="5" required></label>
-          
-          <div class="vip-dialog-actions"><button id="vipSaveSettingsBtn" type="submit">Save Session Settings</button><button id="vipResetSettingsBtn" class="secondary" type="button">Discard Changes</button><span id="vipSettingsUnsaved" class="detail"></span></div>
-          <div id="vipSettingsMessage" class="detail vip-message" role="status" aria-live="polite"></div>
-        </form>
+        <div class="vip-section-heading"><div><h4>Responses</h4></div></div>
         <form id="vipResponseSettingsForm" class="vip-settings-card">
           <h4>Chat responses</h4>
           <label class="vip-response-mode" for="vipResponseTarget"><span class="help-title" tabindex="0" role="button" data-help-target="vipResponseSettingsHelp" aria-label="Configure responses for help">Configure responses for</span><select id="vipResponseTarget"><option value="shared">Shared defaults</option></select></label>
@@ -1545,6 +1538,27 @@
       <div class="section-intro">
         <h3><span class="help-title" tabindex="0" role="button" data-help="Shared settings that can be reused across QwertBot features." aria-label="General Settings help">General Settings</span></h3>
         
+      </div>
+
+      <div class="custom-command-section stream-lifecycle-section">
+        <div class="custom-command-header">
+          <h3>Stream Lifecycle</h3>
+          <div class="custom-command-header-actions">
+            <button id="refreshStreamLifecycleBtn" class="secondary" type="button">Refresh</button>
+          </div>
+        </div>
+        <form id="streamLifecycleForm" class="custom-global-cooldown-card">
+          <div class="custom-global-cooldown-copy">
+            <strong><label for="streamReconnectGraceMinutes"><span class="help-title" tabindex="0" role="button" aria-label="Stream Reconnect Grace help" data-help="Applies to recaps, live and offline notifications, timers, pins, Discord presence, YouTube lifecycle and Stream Session VIPs. Reconnecting before the deadline keeps the same session. Enter 0 to disable. Changes apply to future disconnects.">Stream Reconnect Grace</span></label></strong>
+          </div>
+          <div class="custom-global-cooldown-control">
+            <div class="custom-global-cooldown-input-row">
+              <div class="duration-field compact-duration-field"><input id="streamReconnectGraceMinutes" type="number" min="0" max="60" step="1" required disabled><span class="duration-unit">minutes</span></div>
+              <button id="saveStreamLifecycleBtn" class="secondary" type="submit" disabled>Save</button>
+            </div>
+            <div id="streamLifecycleMsg" class="detail" role="status" aria-live="polite"></div>
+          </div>
+        </form>
       </div>
 
       <div class="custom-command-section discord-presence-section">

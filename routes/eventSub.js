@@ -1,5 +1,6 @@
 const context = require('../services/reliability/context');
 const { createInbox } = require('../services/reliability/inbox');
+const { deferUntil, graceForPayload, decideLifecycleEffects } = require('../services/streamReactionGrace');
 const { createSerialExecutor } = require('../services/reliability/serialWriter');
 const { collection } = require('../services/reliability/store');
 const { ONE_SHOT_EVENT_TYPES, claimOneShotEvent } = require('../services/eventSubEntityDedupe');
@@ -386,7 +387,7 @@ function formatEventSubForRecap(type, event) {
   }
 }
 
-function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, getVipManager, channelName = process.env.TWITCH_CHANNEL || '' }) {
+function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, getVipManager, streamReactionGrace = null, channelName = process.env.TWITCH_CHANNEL || '' }) {
   const namespace = String(channelName).toLowerCase();
   const redemptionRecapFilter = createRedemptionRecapFilter();
   const subscriptionRecapFilter = createSubscriptionRecapFilter();
@@ -399,8 +400,36 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
     if (!recapManager) throw new Error('Recap/lifecycle manager is still initializing.');
     if (!recapManager.getStatus().streamStateInitialized) await recapManager.checkStreamStatus();
     if (!recapManager.getStatus().streamStateInitialized) throw new Error('Twitch stream state is not known yet.');
-    const currentStartedAt = Number(recapManager.getStatus().twitchStreamStartedAt || 0);
+    const currentStartedAt = Number(recapManager.getStatus().logicalStreamStartedAt || recapManager.getStatus().twitchStreamStartedAt || 0);
     if (currentStartedAt && timestamp < currentStartedAt) return; // Old stream, never reset a new one.
+
+    const lifecycle = type === 'stream.online' || type === 'stream.offline';
+    if (streamReactionGrace && lifecycle) {
+      // Persist the wake once; subsequent deferred runs only recheck status.
+      // Do this before preparing recap filters, pin resets or user reactions.
+      await step('lifecycle', () => recapManager.noteStreamLifecycleEvent({ type, event, timestamp,
+        graceMinutes: graceForPayload(job.payload) }));
+      let decision = await step('stream_reaction_grace', () => streamReactionGrace.plan(job));
+      if (type === 'stream.offline') {
+        if (decision.suppress) return;
+        // If the deadline has passed, reconcile the actual logical session
+        // first. A transient/unknown API response never clears that session.
+        const current = recapManager.getStatus();
+        const deadline = current.reconnectDeadline || decision.dueAt;
+        if (deadline > Date.now()) throw deferUntil(deadline);
+        await recapManager.checkStreamStatus();
+        decision = await streamReactionGrace.checkOffline(job, decision, () => recapManager.verifyStreamReactionStatus());
+        if (decision.suppress) return;
+      }
+      const gate = decideLifecycleEffects(job, recapManager.getStatus());
+      if (gate.suppress || (type === 'stream.online' && decision.suppress)) {
+        console.log(`[Stream Lifecycle] Suppressed ${type}: ${gate.reason || decision.reason}.`);
+        return;
+      }
+      if (gate.wait) throw deferUntil(Date.now() + 5000);
+      const ownsEffect = await step('logical_lifecycle_effect', () => streamReactionGrace.claimLifecycleEffect(job, recapManager.getStatus()));
+      if (!ownsEffect) return;
+    }
 
     if (ONE_SHOT_EVENT_TYPES.has(type)) {
       const guard = await step('one_shot_dedupe', () => claimOneShotEvent(namespace, type, event, job.messageId));
@@ -423,7 +452,7 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
         restoredFilters = true;
       }
       await step('lifecycle', async () => {
-        if (type === 'stream.online' || type === 'stream.offline') {
+        if (lifecycle && !streamReactionGrace) {
           await recapManager.noteStreamLifecycleEvent({ type, event, timestamp });
         }
       });
@@ -462,8 +491,11 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
       if (type === 'stream.online') return pinManager?.handleStreamOnline?.({ event, timestamp });
       if (type === 'stream.offline') return pinManager?.handleStreamOffline?.({ event, timestamp });
     });
-    await step('reactions', () => context.withDeliveryScope(`event:${namespace}:${job.messageId}`, () =>
-      reactionManager?.handleEvent(type, event, { plan: plan.reactions, durableStep: step })));
+    await step('reactions', async () => {
+      await context.withDeliveryScope(`event:${namespace}:${job.messageId}`, () =>
+        reactionManager?.handleEvent(type, event, { plan: plan.reactions, durableStep: step }));
+      return { dispatched: plan.reactions.length > 0 };
+    });
     console.log(`[EventSub Inbox] Completed ${type} (${job.messageId}).`);
   } });
 
@@ -481,13 +513,19 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
       const timestamp = Date.parse(req.get('Twitch-Eventsub-Message-Timestamp') || '');
       const type = req.body?.subscription?.type || '';
       const event = req.body?.event || {};
+      const payload = { type, event, timestamp: Number.isFinite(timestamp) ? timestamp : Date.now() };
+      if (type === 'stream.offline' && streamReactionGrace) {
+        payload.streamReactionGraceMinutes = (await streamReactionGrace.getSettings()).graceMinutes;
+      }
       if (type === 'stream.online' || type === 'stream.offline') {
         // Stream Session VIP must retain lifecycle evidence even if the recap
         // inbox discards an old stream or the receiving instance is standby.
         // The manager only persists a hint here; a worker verifies Twitch's
         // actual live state before assigning or expiring session VIPs.
-        await getVipManager?.()?.acceptStreamEvent?.({ type, event, messageId,
-          timestamp: Number.isFinite(timestamp) ? timestamp : Date.now() });
+        const accepted = await getVipManager?.()?.acceptStreamEvent?.({ type, event, messageId,
+          timestamp: payload.timestamp, ...(payload.streamReactionGraceMinutes === undefined ? {} : { graceMinutes: payload.streamReactionGraceMinutes }) });
+        // Replayed ingress keeps the snapshot from the first durable acceptance.
+        if (Number.isInteger(accepted?.graceMinutes)) payload.streamReactionGraceMinutes = accepted.graceMinutes;
       }
       if (type === 'channel.channel_points_custom_reward_redemption.add' ||
           type === 'channel.channel_points_custom_reward_redemption.update') {
@@ -496,8 +534,7 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
         // ending, downtime, or a standby instance receiving this webhook.
         await getVipManager?.()?.acceptRedemption(event);
       }
-      await inbox.accept(messageId, { type, event,
-        timestamp: Number.isFinite(timestamp) ? timestamp : Date.now() });
+      await inbox.accept(messageId, payload);
       noteEventReceived();
       // The event is durable now. No slow Gemini/Twitch work runs on this request.
       return res.sendStatus(204);

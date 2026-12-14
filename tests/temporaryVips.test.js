@@ -3348,3 +3348,24 @@ test('VIP info treats malformed saved expiry as uncertainty without changing the
   assert.equal(info.isVip, true);
   assert.equal(info.expiresAt, null);
 });
+
+test('shared disconnect setting captured at ingress preserves First even if the moderator changes settings before reconciliation', async () => {
+  const f = await streamFixture();
+  await collectedRedemption(f, f.event());
+  const original = (await f.store.get('grant', '11')).sessionId;
+  f.clock.value += 1000;
+  const off = f.clock.value;
+  f.offline();
+  await f.manager.acceptStreamEvent({ type: 'stream.offline', event: { broadcaster_user_id: '99' },
+    timestamp: off, messageId: 'shared-grace-offline', graceMinutes: 5 });
+  await f.manager.updateSettings({ reconnectGraceMinutes: 1 });
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(+(await f.store.get('session', 'current')).graceEndsAt, off + 300000);
+  f.clock.value = off + 120000;
+  f.live('101', f.clock.value);
+  await f.restart().runMaintenance({ scan: false });
+  assert.equal((await f.store.get('session', 'current')).sessionId, original);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
+});

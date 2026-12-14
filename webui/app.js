@@ -13,6 +13,7 @@ import { initRenderLogsSection } from './sections/renderLogs.js';
 import { initYoutubeSection } from './sections/youtube.js';
 import { initAdvancedFiltersSection } from './sections/advancedFilters.js';
 import { initDiscordPresenceSection } from './sections/discordPresence.js';
+import { initStreamLifecycleSection } from './sections/streamLifecycle.js';
 import { initVipsSection } from './sections/vips.js';
 import { initTitleHelp } from './titleHelp.js';
 
@@ -56,6 +57,7 @@ const viewerProfiles = initViewerProfilesSection({ $, esc, postJson });
 const lore = initLoreSection({ $, postJson, maxBotPersonalityNameLength: config.maxBotPersonalityNameLength, maxBotPersonalityLength: config.maxBotPersonalityLength, maxBotPersonalityCooldownSeconds: config.maxBotPersonalityCooldownSeconds, botUsername: config.botUsername, viewerProfiles });
 const customCommands = initCustomCommandsSection({ $, esc, postJson, config: config.customCommands || {} });
 const discordPresence = initDiscordPresenceSection({ $, postJson });
+const streamLifecycle = initStreamLifecycleSection({ $, postJson });
 const advancedFilters = initAdvancedFiltersSection({ $, esc, postJson });
 const timers = initTimersSection({ $, esc, postJson, config: config.timers || {}, advancedFilters });
 const eventSubReactions = initEventSubReactionsSection({ $, esc, postJson, config: config.timers || {}, advancedFilters });
@@ -76,8 +78,8 @@ async function status() {
   statusLoading = true;
   try {
     const d = await (await fetch('/status', { cache: 'no-store', signal: AbortSignal.timeout(10000) })).json();
-    $('qStatus').textContent = d.qwert.statusKnown ? (d.qwert.live ? 'LIVE' : 'OFFLINE') : 'CHECKING';
-    $('qStatus').className = `value ${d.qwert.live ? 'good' : d.qwert.statusKnown ? 'bad' : 'warn'}`;
+    $('qStatus').textContent = d.qwert.reconnecting ? 'RECONNECTING' : d.qwert.statusKnown ? (d.qwert.live ? 'LIVE' : 'OFFLINE') : 'CHECKING';
+    $('qStatus').className = `value ${d.qwert.reconnecting ? 'warn' : d.qwert.live ? 'good' : d.qwert.statusKnown ? 'bad' : 'warn'}`;
     $('qDetail').innerHTML = `<a target="_blank" rel="noopener noreferrer" href="${esc(d.qwert.twitchUrl)}">Watch on Twitch</a><br><a target="_blank" rel="noopener noreferrer" href="https://www.youtube.com/@generalqwert/streams">Watch on YouTube</a>`;
     $('streamMeta').innerHTML = d.qwert.live ? `<br><b>Title:</b> ${esc(d.qwert.title || 'Unknown')}<br><b>Category:</b> ${esc(d.qwert.category || 'Unknown')}<br><b>Uptime:</b> ${esc(uptime(d.qwert.uptimeMs))}` : '';
 
@@ -587,6 +589,7 @@ function closeAllDashboardSections() {
   viewerProfiles.onVisibilityChange(false);
   renderLogs.onVisibilityChange(false);
   discordPresence.onVisibilityChange(false);
+  streamLifecycle.onVisibilityChange(false);
   advancedFilters.onVisibilityChange(false);
   youtube.onAutomationVisibilityChange(false);
   youtube.onOauthVisibilityChange(false);
@@ -629,6 +632,7 @@ function showPlatform(platform, preferredTab = null) {
   else if (platform === 'general') {
     $('generalSettingsPanel').classList.add('open');
     discordPresence.onVisibilityChange(true);
+    streamLifecycle.onVisibilityChange(true);
     advancedFilters.onVisibilityChange(true);
   } else if (platform === 'diagnostics') openSubsection(preferredTab && diagnosticsSections[preferredTab] ? preferredTab : 'diagnosticsHealthTab', 'diagnostics');
 }

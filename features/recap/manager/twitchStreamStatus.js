@@ -58,7 +58,7 @@ function createTwitchStreamStatusClient({
     return resolved;
   }
 
-  async function fetchStreamStatus(allowRefresh = true) {
+  async function fetchStreamStatus(allowRefresh = true, { strict = false, includeGameArt = true } = {}) {
     if (!twitchClientId) throw new Error('TWITCH_CLIENT_ID environment variable is not set.');
 
     let accessToken = await getAccessTokenOrThrow();
@@ -81,8 +81,20 @@ function createTwitchStreamStatusClient({
     const data = await response.json();
     if (!Array.isArray(data?.data)) throw new Error('Twitch returned malformed stream-status data; not treating it as offline.');
     const stream = data.data.length > 0 ? data.data[0] : null;
+    if (strict) {
+      // A single-channel read must not mistake malformed/paginated empty data
+      // for a confirmed end. Valid live rows may include a pagination cursor.
+      if (data.data.length > 1 || (!data.data.length && data.pagination?.cursor)) {
+        throw new Error('Twitch returned ambiguous stream-status data.');
+      }
+      if (data.data.length && (!stream || typeof stream.id !== 'string' || !stream.id.trim() ||
+          String(stream.user_login || '').toLowerCase() !== String(channelName).toLowerCase() ||
+          stream.type !== 'live' || !Number.isFinite(Date.parse(stream.started_at || '')))) {
+        throw new Error('Twitch returned an invalid stream-status row.');
+      }
+    }
     let gameImageUrl = '';
-    if (stream?.game_id) {
+    if (includeGameArt && stream?.game_id) {
       try {
         gameImageUrl = await fetchGameImageUrl(stream.game_id, accessToken);
       } catch (err) {
@@ -119,7 +131,8 @@ function createTwitchStreamStatusClient({
     }
   }
 
-  return { getAccessTokenOrThrow, fetchStreamStatus, validateStoredToken };
+  return { getAccessTokenOrThrow, fetchStreamStatus, validateStoredToken,
+    verifyStreamReactionStatus: () => fetchStreamStatus(true, { strict: true, includeGameArt: false }) };
 }
 
 module.exports = { createTwitchStreamStatusClient };

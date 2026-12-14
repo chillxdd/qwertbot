@@ -32,6 +32,8 @@ async function saveStreamLifecycleState(channelName, patch = {}) {
   if (StreamLifecycleState.db.readyState !== 1) throw new Error('MongoDB is not connected; lifecycle state is not durable.');
 
   const update = { writerFence: context.fence() };
+  if (Object.hasOwn(patch, 'continuity')) update.continuity = patch.continuity;
+  if (Object.hasOwn(patch, 'recapStreamKey')) update.recapStreamKey = String(patch.recapStreamKey || '');
   if (Object.prototype.hasOwnProperty.call(patch, 'lastStreamStartedAt')) {
     update.lastStreamStartedAt = toDateOrNull(patch.lastStreamStartedAt);
   }

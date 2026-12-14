@@ -26,6 +26,7 @@ const { generateSessionMemoryBlock, generateViewerLearningUpdates, generateStrea
 const { getViewerProfileSettings, getViewerLearningContext, applyViewerProfileUpdates } = require('./viewerProfiles');
 const { cancelGeminiRequestsByLabelPrefix } = require('./geminiClient');
 const { getStreamLifecycleState, saveStreamLifecycleState } = require('./streamLifecycle');
+const { reconcileVipSession } = require('./vipSessions');
 const {
   identityFromTwitchTags,
   normalizeIdentity,
@@ -84,14 +85,18 @@ function createRecapManager({
   tryReserveAutomationSlot = null,
   getNativeCommandResponse = null,
   botUsername = '',
-  onStreamEnded = null
+  onStreamEnded = null,
+  getReconnectSettings = async () => ({ graceMinutes: 5 }),
+  getOfflineHint = async () => null
 }) {
   let managerStopping = false;
   let startPromise = null;
   let started = false;
   let pollInFlight = null;
   let lifecycleRevision = 0;
-  let offlineChecks = 0;
+  let continuity = null;
+  let savedRecapKey = '';
+  let pendingOfflineHint = null;
   let lastEndedStreamId = '';
   let lastKnownPersistedStreamId = '';
   let pendingEnd = null;
@@ -200,6 +205,14 @@ function createRecapManager({
       lastStreamLifecycleEventType = String(saved.lastLifecycleEventType || '');
       if (lastStreamLifecycleEventType === 'offline') lastEndedStreamId = lastKnownPersistedStreamId;
       lastStreamLifecycleEventAt = saved.lastLifecycleEventAt ? new Date(saved.lastLifecycleEventAt).getTime() : 0;
+      continuity = saved.continuity || null;
+      savedRecapKey = String(saved.recapStreamKey || lastKnownPersistedStreamId || '');
+      // Upgrade from the pre-grace lifecycle record without replacing its recap ID.
+      if (!continuity && lastStreamLifecycleEventType === 'online' && lastKnownPersistedStreamId && lastStreamStartedAt) {
+        const at = Math.max(lastStreamStartedAt, lastStreamLifecycleEventAt);
+        continuity = reconcileVipSession(null, { stream: { id: lastKnownPersistedStreamId,
+          started_at: new Date(lastStreamStartedAt).toISOString() }, observedAt: at }).current;
+      }
       if (lastStreamEndedAt) {
         console.log(`[Stream Lifecycle] Restored last stream end: ${new Date(lastStreamEndedAt).toISOString()}.`);
       }
@@ -866,6 +879,7 @@ function createRecapManager({
     if (recapPaused || managerStopping || !operationContext.isActive()) return;
 
     nextRecapAt = timestamp;
+    if (continuity?.status === 'grace') return;
     const delay = Math.max(0, timestamp - Date.now());
 
     recapTimer = operationContext.detached(() => setTimeout(() => {
@@ -874,7 +888,7 @@ function createRecapManager({
     }, delay));
   }
 
-  async function startStreamSession(status, alreadyLiveAtStartup = false) {
+  async function startStreamSession(status, alreadyLiveAtStartup = false, { restoreOnly = false } = {}) {
     cancelTasks();
     clearRecapTimer();
     clearLearningTimer();
@@ -912,15 +926,14 @@ function createRecapManager({
       twitchStreamStartedAt = Date.now();
     }
 
-    lastStreamStartedAt = twitchStreamStartedAt;
-    lastStreamLifecycleEventType = 'online';
-    lastStreamLifecycleEventAt = Date.now();
-    await persistStreamLifecycle({
-      lastStreamStartedAt,
-      lastKnownStreamId: currentStreamId,
-      lastLifecycleEventType: 'online',
-      lastLifecycleEventAt: lastStreamLifecycleEventAt
-    });
+    if (!restoreOnly) {
+      lastStreamStartedAt = twitchStreamStartedAt;
+      lastStreamLifecycleEventType = 'online';
+      lastStreamLifecycleEventAt = Date.now();
+      await persistStreamLifecycle({ lastStreamStartedAt, lastKnownStreamId: currentStreamId,
+        lastLifecycleEventType: 'online', lastLifecycleEventAt: lastStreamLifecycleEventAt,
+        continuity, recapStreamKey: currentStreamId });
+    }
 
     // Preserve existing recap cadence behavior: if the bot starts/restarts while
     // Qwert is already live, begin a fresh 60-minute recap window from bot startup.
@@ -1112,7 +1125,7 @@ function createRecapManager({
     try { await stateWriter.flush(); } catch (err) { console.warn('[Recap] Prior checkpoint failed; applying the stream-end tombstone instead:', err.message); }
     await persistStreamLifecycle({ lastStreamEndedAt: ending.endedAt,
       lastKnownStreamId: ending.streamId, lastLifecycleEventType: 'offline',
-      lastLifecycleEventAt: ending.endedAt });
+      lastLifecycleEventAt: ending.endedAt, continuity: null, recapStreamKey: ending.streamId });
     if (ending.streamId) await clearStreamRecapsForStream({
       streamId: ending.streamId, channelName, writerFence: operationContext.fence()
     });
@@ -1126,6 +1139,7 @@ function createRecapManager({
     activeStateDirty = false; persistedActiveStateCheckpoint = null;
     chatIds.clear(); eventIds.clear(); windowBytes = 0;
     capacityReached = false; recoveryReason = ''; recoveryDeliveryKey = ''; pendingEnd = null;
+    continuity = null; savedRecapKey = ending.streamId; pendingOfflineHint = null;
     console.log('[Recap] Qwert is OFFLINE. Ended stream state was durably cleared without touching another stream.');
     // Do not await other managers while holding the lifecycle lock. They may
     // themselves be finishing an EventSub action; maintenance retries failures.
@@ -1174,108 +1188,139 @@ function createRecapManager({
     }
   }
 
-  async function noteStreamLifecycleEvent({ type, event = {}, timestamp = Date.now() } = {}) {
+  async function noteStreamLifecycleEvent({ type, event = {}, timestamp = Date.now(), graceMinutes } = {}) {
     const receivedAt = Number(timestamp) || Date.now();
     if (managerStopping || !operationContext.isActive()) return;
-    if (receivedAt < lastStreamLifecycleEventAt || (streamLive && receivedAt < twitchStreamStartedAt)) {
-      console.log('[Stream Lifecycle] Ignored an out-of-order lifecycle notification.');
-      return;
+    // Offline webhooks are evidence, not a confirmed stream end. The actual
+    // state transition always uses a verified Get Streams observation.
+    if (type === 'stream.offline') {
+      if (!pendingOfflineHint || receivedAt < pendingOfflineHint.timestamp) {
+        pendingOfflineHint = { timestamp: receivedAt, graceMinutes };
+      }
     }
     lifecycleRevision += 1;
-    await serializeLifecycle(async () => {
-      if (managerStopping) return;
-      if (pendingEnd) await finishPendingEnd();
-      if (receivedAt < lastStreamLifecycleEventAt) return;
-      if (type === 'stream.offline') {
-        lastStreamEndedAt = receivedAt;
-        lastStreamLifecycleEventType = 'offline'; lastStreamLifecycleEventAt = receivedAt;
-        offlineChecks = 0;
-        if (streamLive) await endStreamSession(receivedAt);
-        else await persistStreamLifecycle({ lastStreamEndedAt, lastLifecycleEventType: 'offline', lastLifecycleEventAt: receivedAt });
-      } else if (type === 'stream.online') {
-        const parsed = Date.parse(event.started_at || '');
-        lastStreamStartedAt = Number.isNaN(parsed) ? receivedAt : parsed;
-        lastStreamLifecycleEventType = 'online'; lastStreamLifecycleEventAt = receivedAt;
-        await persistStreamLifecycle({ lastStreamStartedAt, lastKnownStreamId: String(event.id || ''),
-          lastLifecycleEventType: 'online', lastLifecycleEventAt: receivedAt });
-      }
-    });
-    if (type === 'stream.online') await checkStreamStatus();
-    else if (type === 'stream.offline') scheduleNextStreamStatusPoll(STREAM_STATUS_OFFLINE_POLL_INTERVAL);
+    await checkStreamStatus();
   }
 
   function scheduleNextStreamStatusPoll(delayMs = null) {
     if (streamPollTimer) clearTimeout(streamPollTimer);
     streamPollTimer = null;
     if (managerStopping || !started || !operationContext.isActive()) return;
-    const interval = delayMs == null
+    let interval = delayMs == null
       ? ((streamLive || !streamStateInitialized) ? STREAM_STATUS_LIVE_POLL_INTERVAL : STREAM_STATUS_OFFLINE_POLL_INTERVAL)
       : Math.max(1000, Number(delayMs) || 0);
+    if (continuity?.status === 'grace') interval = Math.min(interval, Math.max(1000, +new Date(continuity.graceEndsAt) - Date.now()));
     streamPollTimer = operationContext.detached(() => setTimeout(() => {
-      streamPollTimer = null;
-      void checkStreamStatus();
+      streamPollTimer = null; void checkStreamStatus();
     }, interval));
+  }
+
+  async function restorePreviousSession(previous) {
+    if (streamLive || !previous || previous.status === 'ended') return;
+    const key = savedRecapKey || lastKnownPersistedStreamId || previous.segments[0].streamId;
+    try {
+      await startStreamSession({ streamId: key, startedAt: new Date(previous.startedAt).toISOString() }, true, { restoreOnly: true });
+    } catch (err) {
+      clearRecapTimer(); clearLearningTimer(); streamLive = false; currentStreamId = ''; throw err;
+    }
+    const latestContext = streamContexts.at(-1);
+    if (latestContext) { currentStreamTitle = latestContext.title || ''; currentStreamCategory = latestContext.category || ''; currentStreamGameId = latestContext.gameId || ''; }
+    twitchStreamStartedAt = +new Date(previous.segments.at(-1).startedAt);
+  }
+
+  async function applyStreamObservation(status) {
+    const previous = continuity;
+    const at = Date.now();
+    const settings = await getReconnectSettings();
+    const lastSegment = previous?.segments?.at(-1);
+    const lower = lastSegment ? +new Date(lastSegment.startedAt) : 0;
+    const lastLive = previous ? +new Date(previous.lastLiveAt) : 0;
+    const upper = status.live && status.streamId !== previous?.streamId ? Date.parse(status.startedAt) + 999 : at;
+    const durableHint = previous && previous.status !== 'ended' && previous.status !== 'grace' && (!status.live || status.streamId !== previous.streamId)
+      ? await getOfflineHint(Math.max(lower, lastLive || 0), upper) : null;
+    const candidates = [pendingOfflineHint, durableHint].filter(hint => hint && hint.timestamp >= lower && hint.timestamp <= upper && hint.timestamp >= lastLive);
+    const hint = candidates.sort((a,b) => a.timestamp - b.timestamp)[0];
+    const minutes = hint?.graceMinutes ?? settings.graceMinutes;
+    const result = reconcileVipSession(previous, {
+      stream: status.live ? { id: status.streamId, started_at: status.startedAt } : null,
+      observedAt: at, graceSeconds: minutes * 60, offlineHintAt: hint?.timestamp || null
+    });
+    const same = previous && result.current?.sessionId === previous.sessionId;
+    const wasGrace = previous?.status === 'grace';
+    if (result.closed) {
+      // Restore the saved window on a restart before handing its final tail to
+      // permanent learning. Never clear a different stream's checkpoint.
+      if (!streamLive) {
+        continuity = previous;
+        await restorePreviousSession(previous);
+      }
+      await endStreamSession(+new Date(result.closed.endedAt));
+    }
+    if (!result.current || result.current.status === 'ended') {
+      continuity = result.current;
+      pendingOfflineHint = null;
+      streamStateInitialized = true;
+      return;
+    }
+    continuity = result.current;
+    if (same) {
+      if (!streamLive) await restorePreviousSession(previous);
+      if (status.live) {
+        updateCurrentStreamContext(status);
+        lastKnownPersistedStreamId = currentStreamId;
+        lastStreamStartedAt = +new Date(continuity.startedAt);
+        lastStreamLifecycleEventType = 'online';
+        if (wasGrace || previous.streamId !== continuity.streamId) lastStreamLifecycleEventAt = at;
+      }
+      try {
+        await persistStreamLifecycle({ continuity, recapStreamKey: currentStreamId,
+          lastStreamStartedAt: +new Date(continuity.startedAt), lastKnownStreamId: currentStreamId,
+          lastLifecycleEventType: 'online', lastLifecycleEventAt: lastStreamLifecycleEventAt });
+      } catch (err) { continuity = previous; throw err; }
+      if (continuity.status === 'grace') {
+        clearRecapTimer(); clearLearningTimer();
+        if (!wasGrace) console.log('[Stream Lifecycle] Reconnect grace started; preserving recap and session state.');
+      } else if (wasGrace || previous.streamId !== continuity.streamId || !streamStateInitialized) {
+        markActiveStateDirty();
+        await persistActiveState({ force: true });
+        if (!recapPaused && !recapInProgress) scheduleRecapAt(Math.max(startupGraceUntil, nextRecapAt || at));
+        schedulePendingLearning();
+        console.log('[Stream Lifecycle] Stream resumed; existing logical session retained.');
+      }
+    } else {
+      // A confirmed new session gets a new recap key, even in the rare case
+      // that Twitch reuses a physical stream ID after a confirmed end.
+      const key = status.streamId === lastEndedStreamId ? `${status.streamId}-${at}` : status.streamId;
+      savedRecapKey = key;
+      try { await startStreamSession({ ...status, streamId: key }, !streamStateInitialized); }
+      catch (err) { clearRecapTimer(); streamLive = false; currentStreamId = ''; streamStateInitialized = false; throw err; }
+    }
+    savedRecapKey = currentStreamId;
+    if (status.live || continuity.status === 'grace') pendingOfflineHint = null;
+    streamStateInitialized = true;
   }
 
   async function checkStreamStatus() {
     if (managerStopping || !operationContext.isActive()) return;
-    if (pollInFlight) {
-      // Coalesce concurrent requests, but make sure an EventSub wake that lands
-      // during an older poll gets a fresh status lookup immediately afterward.
-      streamStatusPollRequested = true;
-      return pollInFlight;
-    }
+    if (pollInFlight) { streamStatusPollRequested = true; return pollInFlight; }
     const revision = lifecycleRevision;
     pollInFlight = (async () => {
       try {
         if (pendingEnd) await serializeLifecycle(finishPendingEnd);
-        const status = await fetchStreamStatus();
+        const status = await fetchStreamStatus(true, { strict: true });
         if (managerStopping || revision !== lifecycleRevision || !operationContext.isActive()) return;
         await serializeLifecycle(async () => {
           if (managerStopping || revision !== lifecycleRevision) return;
-          if (status.live) {
-            offlineChecks = 0;
-            if (status.streamId === lastEndedStreamId && lastStreamLifecycleEventType === 'offline' &&
-                Date.now() - lastStreamLifecycleEventAt < 60000) return;
-            if (!streamLive || status.streamId !== currentStreamId) {
-              if (streamLive) await endStreamSession();
-              try {
-                await startStreamSession(status, !streamStateInitialized);
-                streamStateInitialized = true;
-              } catch (err) {
-                clearRecapTimer(); streamLive = false; currentStreamId = ''; streamStateInitialized = false;
-                throw err;
-              }
-            } else updateCurrentStreamContext(status);
-          } else {
-            if (streamLive || (!streamStateInitialized && lastKnownPersistedStreamId && lastStreamLifecycleEventType === 'online')) {
-              offlineChecks += 1;
-              if (offlineChecks < 3) {
-                console.warn(`[Recap] Twitch returned offline (${offlineChecks}/3); preserving the live session pending confirmation.`);
-                return;
-              }
-              await endStreamSession();
-              offlineChecks = 0;
-            }
-            streamStateInitialized = true;
-          }
+          await applyStreamObservation(status);
         });
       } catch (err) {
-        // Network/auth errors are unknown, never evidence of an ended stream.
-        offlineChecks = 0;
+        // An API or storage failure is unknown, not an offline observation.
         console.error('[Recap] Stream status check failed:', err.message || err);
       } finally {
         pollInFlight = null;
         if (streamStatusPollRequested && !managerStopping && operationContext.isActive()) {
-          streamStatusPollRequested = false;
-          void checkStreamStatus();
-        } else {
-          // EventSub handles normal online/offline transitions immediately. This
-          // poll is primarily metadata refresh while live and a slow recovery
-          // fallback while a known-offline stream is idle. Unknown startup state
-          // stays on the 30-second cadence until it is confirmed.
-          scheduleNextStreamStatusPoll();
-        }
+          streamStatusPollRequested = false; void checkStreamStatus();
+        } else scheduleNextStreamStatusPoll();
       }
     })();
     return pollInFlight;
@@ -1721,7 +1766,7 @@ function createRecapManager({
   function schedulePendingLearning() {
     clearLearningTimer();
     const job = pendingLearning;
-    if (!job || !job.dueAt || managerStopping || !streamLive || collectionPaused || currentStreamId !== job.streamId) return;
+    if (!job || !job.dueAt || managerStopping || !streamLive || continuity?.status === 'grace' || collectionPaused || currentStreamId !== job.streamId) return;
     const expectedWindowId = job.windowId;
     const delay = Math.max(0, Number(job.dueAt) - Date.now());
     learningTimer = operationContext.detached(() => setTimeout(() => {
@@ -1865,7 +1910,7 @@ function createRecapManager({
 
   async function launchPendingLearning() {
     const job = pendingLearning;
-    if (!job || !job.dueAt || managerStopping || !streamLive || collectionPaused || currentStreamId !== job.streamId) return;
+    if (!job || !job.dueAt || managerStopping || !streamLive || continuity?.status === 'grace' || collectionPaused || currentStreamId !== job.streamId) return;
     if (Number(job.dueAt) > Date.now()) { schedulePendingLearning(); return; }
     if ([...tasks].some((task) => task.phase === 'learning' && task.learningWindowId === job.windowId)) return;
 
@@ -1913,7 +1958,7 @@ function createRecapManager({
     try { return await task.promise; } finally { tasks.delete(task); }
   }
   async function sendAutomaticRecap(reason) {
-    if (managerStopping || !operationContext.isActive() || !streamLive || recapPaused || recapInProgress) return;
+    if (managerStopping || !operationContext.isActive() || !streamLive || continuity?.status === 'grace' || recapPaused || recapInProgress) return;
     const task = createTask('public');
     task.promise = operationContext.runOperation(() => performAutomaticRecap(reason, task), {
       signal: task.controller.signal, isCurrent: () => taskCurrent(task)
@@ -2040,6 +2085,7 @@ function createRecapManager({
         return;
       }
 
+      if (continuity?.status === 'grace') { recapInProgress = false; return; }
       if (deferForEventReaction('EventSub reaction started during recap generation')) return;
       if (deferForTaggedQuestionBuffer('Tagged Question activity during recap generation')) return;
       if (deferForAutomationSpacing('automation activity during recap generation')) return;
@@ -2080,6 +2126,7 @@ function createRecapManager({
 
       // Persist the window identity and learning handoff before attempting any external delivery.
       await persistActiveState({ force: true });
+      if (continuity?.status === 'grace') { recapInProgress = false; return; }
       const delivered = await delivery.deliver({
         key: `recap:${channelName}:${generationStreamId}:${generationWindowId}`, kind: 'recap',
         payload: { streamId: generationStreamId, windowId: generationWindowId,
@@ -2197,6 +2244,11 @@ function createRecapManager({
       learningWindowId: pendingLearning?.windowId || null,
       previewInProgress: [...tasks].some((task) => task.phase === 'preview'),
       streamLive,
+      streamReconnecting: continuity?.status === 'grace',
+      reconnectDeadline: continuity?.status === 'grace' ? +new Date(continuity.graceEndsAt) : null,
+      logicalStreamStartedAt: continuity?.startedAt ? +new Date(continuity.startedAt) : lastStreamStartedAt || null,
+      physicalStreamId: continuity?.streamId || currentStreamId || null,
+      streamSegmentIds: continuity?.segments?.map(segment => segment.streamId) || [],
       currentStreamId: currentStreamId || null,
       currentStreamTitle: currentStreamTitle || null,
       currentStreamCategory: currentStreamCategory || null,
@@ -2325,7 +2377,7 @@ function createRecapManager({
       }, TOKEN_VALIDATION_INTERVAL));
       await checkStreamStatus();
       await resumeFinalStreamLearningJobs();
-      console.log('[Recap] Detection enabled; three offline polls required. Restored recaps have a 60-second startup grace period.');
+      console.log('[Recap] Detection enabled; offline state waits for the shared reconnect grace. Restored recaps have a 60-second startup grace period.');
     })();
     try { await startPromise; } catch (err) { started = false; throw err; }
   }
@@ -2380,6 +2432,7 @@ function createRecapManager({
     getSessionMemoryContext,
     clearCurrentSessionMemory,
     noteStreamLifecycleEvent,
+    verifyStreamReactionStatus: streamStatusClient.verifyStreamReactionStatus,
     getStatus
   };
 }

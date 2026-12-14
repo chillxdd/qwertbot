@@ -238,7 +238,8 @@ function createChatTimerManager({ channelName, sendMessage, sendAnnouncement = n
     return {
       live: status.streamLive !== undefined ? Boolean(status.streamLive) : Boolean(status.live),
       streamId: String(status.currentStreamId || status.streamId || '').trim(),
-      startedAt: Number(status.twitchStreamStartedAt || status.startedAt || 0) || 0,
+      startedAt: Number(status.logicalStreamStartedAt || status.twitchStreamStartedAt || status.startedAt || 0) || 0,
+      reconnecting: status.streamReconnecting === true,
       viewerCount: Math.max(0, wholeNumber(status.currentViewerCount ?? status.viewerCount, 0)),
       viewerCountAvailable: status.viewerCountAvailable !== false,
       title: String(status.currentStreamTitle || status.title || '').trim(),
@@ -566,7 +567,7 @@ function createChatTimerManager({ channelName, sendMessage, sendAnnouncement = n
     try {
       const reservation = await reserveAutomationSlot(timer);
       if (!reservation?.allowed) return;
-      if (eventReactionHoldActive()) return;
+      if (status.reconnecting || eventReactionHoldActive()) return;
       await persistSchedulePatch(timer._id, { lastAttemptAt: new Date() });
       await sendSelected(timer, { reason: 'scheduled', affectSchedule: true });
     } catch (err) {

@@ -69,8 +69,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
   let confirmingRedemptionId = null;
   let confirmingVerificationId = null;
   let activeView = 'members';
-  let settingsDirty = false;
-  let settingsLoaded = false;
   let responseSettingsDirty = false;
   let responseSettingsLoaded = false;
   let responseEditorTarget = 'shared';
@@ -201,8 +199,8 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $('vipRewardCustomResponses').hidden = inherited;
     const config = sharedResponses();
     $('vipRewardResponseSummary').textContent = inherited
-      ? `Uses shared responses (${config.enabled ? 'on' : 'off'}). Configure them in Responses & Settings. Saved custom text stays available if you switch back.`
-      : `Only this reward uses these custom responses. You can also edit them from Responses & Settings.${config.enabled === false ? ' All VIP responses are currently muted by the shared master switch.' : ''}`;
+      ? `Uses shared responses (${config.enabled ? 'on' : 'off'}). Configure them in Responses. Saved custom text stays available if you switch back.`
+      : `Only this reward uses these custom responses. You can also edit them from Responses.${config.enabled === false ? ' All VIP responses are currently muted by the shared master switch.' : ''}`;
     for (const [, id] of RESPONSE_FIELDS) $(id).disabled = inherited || busy;
     $('vipResponsesEnabled').disabled = inherited || busy;
   }
@@ -247,10 +245,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
   }
 
   function renderSettings() {
-    if (!settingsLoaded || !settingsDirty) {
-      $('vipReconnectGraceMinutes').value = state?.settings?.reconnectGraceMinutes ?? 5;
-      settingsLoaded = true;
-    }
     const rewards = state?.rewards || [];
     $('vipResponseTarget').innerHTML = '<option value="shared">Shared defaults</option>'
       + rewards.map((item) => `<option value="${esc(item.rewardId)}">${esc(item.title || 'Untitled reward')} — ${responseMode(item) === 'inherit' ? 'shared' : 'custom'}</option>`).join('');
@@ -262,7 +256,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     if (!responseSettingsLoaded || !responseSettingsDirty) loadResponseSettings();
     else renderResponsePreview('shared');
     if ($('vipRewardDialog').open) renderResponsePreview();
-    $('vipSettingsUnsaved').textContent = settingsDirty ? 'Unsaved settings' : '';
     $('vipResponsesUnsaved').textContent = responseSettingsDirty ? 'Unsaved responses' : '';
   }
 
@@ -515,9 +508,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $('vipCloseDurationBtn').disabled = busy;
     $('vipCancelConfirmBtn').disabled = busy;
     $('vipCloseConfirmBtn').disabled = busy;
-    $('vipSaveSettingsBtn').disabled = busy || !state;
-    $('vipResetSettingsBtn').disabled = busy || !settingsDirty;
-    $('vipReconnectGraceMinutes').disabled = busy;
     $('vipSaveResponsesBtn').disabled = busy || !state || (responseEditorTarget !== 'shared' && (!selectedResponseReward() || selectedResponseReward().configured === false));
     $('vipResetResponsesBtn').disabled = busy || !responseSettingsDirty;
     $('vipResponseTarget').disabled = busy;
@@ -566,7 +556,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
         : status === 'ended' ? `Last session ended ${date(session.endedAt || session.graceEndsAt)}. Session VIP removals are processed automatically.`
           : status === 'offline' ? 'Waiting for the next stream.' : 'Stream status is unverified. Check the error above.';
     const grace = Number(state?.settings?.reconnectGraceMinutes ?? 5);
-    $('vipSessionGraceDetail').textContent = `Disconnect grace: ${grace} ${grace === 1 ? 'minute' : 'minutes'}. Reconnects within this time keep the session, VIPs, and quota. Change it in Responses & Settings.`;
+    $('vipSessionGraceDetail').textContent = `Disconnect grace: ${grace} ${grace === 1 ? 'minute' : 'minutes'}. Configured in General Settings.`;
   }
 
   function sessionExpiry(item) {
@@ -901,19 +891,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     } catch (err) { message('vipRewardDialogMessage', err.message, true); }
   });
 
-  $('vipSettingsForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (busy || !$('vipSettingsForm').reportValidity()) return;
-    const reconnectGraceMinutes = Number($('vipReconnectGraceMinutes').value);
-    if (!Number.isSafeInteger(reconnectGraceMinutes) || reconnectGraceMinutes < 0 || reconnectGraceMinutes > 60) {
-      message('vipSettingsMessage', 'Choose a whole-number disconnect grace from 0 to 60 minutes.', true);
-      return;
-    }
-    await mutate('/vips/settings', { reconnectGraceMinutes }, {
-      method: 'PATCH', target: 'vipSettingsMessage', success: 'Stream session settings saved.', afterSave: () => { settingsDirty = false; }
-    });
-  });
-
   $('vipResponseSettingsForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (busy || !$('vipResponseSettingsForm').reportValidity()) return;
@@ -1067,8 +1044,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
   $('vipResponsesEnabled').onchange = () => renderResponsePreview();
   $('vipResponsePreviewType').onchange = () => renderResponsePreview();
   $('vipRewardResponseMode').onchange = () => { updateRewardResponseMode(); renderResponsePreview(); };
-  $('vipReconnectGraceMinutes').addEventListener('input', () => { settingsDirty = true; $('vipSettingsUnsaved').textContent = 'Unsaved settings'; applyControls(); });
-  $('vipResetSettingsBtn').onclick = () => { settingsDirty = false; renderSettings(); message('vipSettingsMessage'); applyControls(); };
   const markResponsesDirty = () => { responseSettingsDirty = true; $('vipResponsesUnsaved').textContent = 'Unsaved responses'; renderResponsePreview('shared'); applyControls(); };
   for (const [, id] of RESPONSE_FIELDS) responseField(id, 'shared').addEventListener('input', markResponsesDirty);
   $('vipSharedResponsesEnabled').onchange = markResponsesDirty;

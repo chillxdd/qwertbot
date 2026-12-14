@@ -3,6 +3,7 @@ export function deriveRecapPresentation(data = {}, now = Date.now()) {
   const bot = data.bot || {};
   const live = data.qwert?.live === true;
   const known = data.qwert?.statusKnown === true;
+  const reconnecting = data.qwert?.reconnecting === true;
   const runtime = data.runtime || { ready: data.database?.connected !== false, state: 'ACTIVE' };
   const ready = runtime.ready === true;
   const paused = bot.recapPaused === true;
@@ -25,13 +26,17 @@ export function deriveRecapPresentation(data = {}, now = Date.now()) {
       : runtime.state === 'DATABASE_OFFLINE'
         ? 'MongoDB is unavailable. Automated work and control changes are blocked until safe recovery.'
         : 'The bot is starting or stopping. Controls become available when this deployment safely owns the bot.';
+  } else if (reconnecting) {
+    if (!bot.recoveryRequired && !paused && !stopped) state = 'RECONNECT GRACE';
+    if (!paused) next = 'WAITING FOR STREAM';
+    notice ||= 'The current recap window is preserved during reconnect grace.';
   } else if (live && !paused && !bot.recapInProgress && Number(bot.startupGraceUntil) > now) {
     next = `STARTUP GRACE: ${seconds(Number(bot.startupGraceUntil) - now)}s`;
     notice ||= 'Recovered recap window. Pause or Stop is available before automatic generation resumes.';
   }
   if (bot.lastPersistenceError) notice = `${notice ? notice + ' ' : ''}A state save failed: ${bot.lastPersistenceError}. A durable success has not been confirmed.`;
   return { state, collection, next, notice, ready,
-    good: ready && live && !paused && !bot.recoveryRequired,
+    good: ready && live && !reconnecting && !paused && !bot.recoveryRequired,
     disabled: {
       pause: !ready || !live || (paused && !bot.collectionPaused && !bot.recapInProgress && !bot.lastPersistenceError),
       resume: !ready || !live || Boolean(bot.recoveryDeliveryKey || bot.capacityReached) || (!paused && !bot.collectionPaused),

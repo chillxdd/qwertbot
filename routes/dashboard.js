@@ -179,6 +179,8 @@ function registerDashboardRoutes(app, options) {
       runtime: getRuntimeStatus(),
       qwert: {
         live: recapStatus.streamLive,
+        reconnecting: Boolean(recapStatus.streamReconnecting),
+        reconnectDeadline: recapStatus.reconnectDeadline || null,
         statusKnown: recapStatus.streamStateInitialized,
         twitchUrl: `https://www.twitch.tv/${channelName}`,
         title: recapStatus.currentStreamTitle,

@@ -448,25 +448,23 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert.equal(f.$('vipSaveDurationBtn').textContent, 'Check stream & grant VIP');
   });
 
-  await t.test('Responses & Settings saves grace and shared messages independently while polling preserves both drafts', async (t) => {
+  await t.test('Responses saves shared messages independently while polling preserves the draft', async (t) => {
     const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } } });
     await f.$('vipSettingsTab').emit('click');
     assert.equal(f.$('vipSettingsView').hidden, false); assert.equal(f.$('vipMembersView').hidden, true);
     assert.equal(f.$('vipRewardDialog').open, false);
-    f.$('vipReconnectGraceMinutes').value = '61'; await f.$('vipReconnectGraceMinutes').emit('input');
-    await f.$('vipSettingsForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipSettingsMessage').textContent, /0 to 60/);
-    f.$('vipReconnectGraceMinutes').value = '9'; await f.$('vipReconnectGraceMinutes').emit('input');
+    assert.equal(html.includes('id="vipReconnectGraceMinutes"'), false);
+    assert.equal(html.includes('id="vipSettingsForm"'), false);
     f.$('vipSharedResponseSuccess').value = 'Shared hello @{user}!'; await f.$('vipSharedResponseSuccess').emit('input');
+    f.state.settings.reconnectGraceMinutes = 9;
     await f.ui.refresh();
-    assert.equal(f.$('vipReconnectGraceMinutes').value, '9'); assert.equal(f.$('vipSharedResponseSuccess').value, 'Shared hello @{user}!');
-    f.state.settings.reconnectGraceMinutes = 9; f.setResponse({ success: true, settings: f.state.settings });
-    await f.$('vipSettingsForm').emit('submit');
-    assert.deepEqual(f.calls[0], { url: '/vips/settings', method: 'PATCH', body: { reconnectGraceMinutes: 9 } });
     assert.equal(f.$('vipSharedResponseSuccess').value, 'Shared hello @{user}!'); assert.match(f.$('vipResponsesUnsaved').textContent, /Unsaved/);
     f.state.settings.responses.success = 'Shared hello @{user}!';
+    f.setResponse({ success: true, settings: f.state.settings });
     await f.$('vipResponseSettingsForm').emit('submit');
-    assert.equal(f.calls[1].url, '/vips/settings'); assert.deepEqual(Object.keys(f.calls[1].body), ['responses']);
-    assert.equal(f.calls[1].body.responses.success, 'Shared hello @{user}!'); assert.equal(f.calls[1].body.responses.alreadySession, DEFAULT_VIP_RESPONSES.alreadySession);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url, '/vips/settings'); assert.deepEqual(Object.keys(f.calls[0].body), ['responses']);
+    assert.equal(f.calls[0].body.responses.success, 'Shared hello @{user}!'); assert.equal(f.calls[0].body.responses.alreadySession, DEFAULT_VIP_RESPONSES.alreadySession);
     assert.equal(f.$('vipResponsesUnsaved').textContent, ''); assert.equal(f.$('vipRewardDialog').open, false);
   });
 

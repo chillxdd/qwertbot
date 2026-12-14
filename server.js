@@ -30,6 +30,7 @@ const { createTwitchMessageHandler } = require('./services/twitchMessageHandler'
 const { createCustomCommandManager } = require('./services/customCommands');
 const { createChatTimerManager } = require('./services/chatTimers');
 const { createEventSubReactionManager } = require('./services/eventSubReactions');
+const { createStreamReactionGrace } = require('./services/streamReactionGrace');
 const { createDiscordBotService } = require('./services/discordBot');
 const { createDiscordPresenceManager } = require('./services/discordPresence');
 const { createAutomationSpacingManager } = require('./services/automationSpacing');
@@ -63,6 +64,7 @@ const { registerEventSubRoutes } = require('./routes/eventSub');
 const { registerEventSubReactionRoutes } = require('./routes/eventSubReactions');
 const { registerAutomationRoutes } = require('./routes/automation');
 const { registerDiscordPresenceRoutes } = require('./routes/discordPresence');
+const { registerGeneralSettingsRoutes } = require('./routes/generalSettings');
 const { registerAdvancedFilterRoutes } = require('./routes/advancedFilters');
 const { registerMemoryRoutes } = require('./routes/memory');
 const { registerRecapRoutes } = require('./routes/recap');
@@ -400,8 +402,12 @@ app.use((req, res, next) => {
   return context.runOperation(next);
 });
 
+const streamReactionGrace = createStreamReactionGrace({ namespace: channelName,
+  readSharedSettings: () => vipManager.getSettings(), writeSharedSettings: (input) => vipManager.updateSettings(input) });
+
 eventSubInbox = registerEventSubRoutes(app, {
   channelName,
+  streamReactionGrace,
   getRecapManager: () => recapManager,
   getEventSubReactionManager: () => eventSubReactionManager,
   getPersistentPinManager: () => persistentPinManager,
@@ -494,6 +500,12 @@ registerAdvancedFilterRoutes(app, {
   getAdvancedFilterManager: () => advancedFilterManager
 });
 
+registerGeneralSettingsRoutes(app, {
+  requireModSession,
+  getDatabaseConnected: () => isDatabaseConnected(),
+  streamReactionGrace
+});
+
 registerEventSubReactionRoutes(app, {
   requireModSession,
   getDatabaseConnected: () => isDatabaseConnected(),
@@ -565,7 +577,7 @@ async function syncYouTubeFailOpen(streamStatus, context = 'live-state sync') {
     await youtubeManager?.syncTwitchLiveState?.({
       live: Boolean(streamStatus?.streamLive),
       known: Boolean(streamStatus?.streamStateInitialized),
-      startedAt: streamStatus?.twitchStreamStartedAt || streamStatus?.startedAt || null
+      startedAt: streamStatus?.logicalStreamStartedAt || streamStatus?.twitchStreamStartedAt || streamStatus?.startedAt || null
     });
     return true;
   } catch (err) {
@@ -614,7 +626,8 @@ async function activateBot() {
     getAutomationSpacingStatus: (engine) => automationSpacingManager?.getStatus?.(engine) || { active: false },
     tryReserveAutomationSlot: (engine) => automationSpacingManager?.tryReserve?.(engine) || Promise.resolve({ allowed: false }),
     getNativeCommandResponse: (command, variant, variables) => getRenderedNativeResponse(channelName, command, variant, variables),
-    botUsername, onStreamEnded: reconcileRecovery
+    botUsername, onStreamEnded: reconcileRecovery,
+    getReconnectSettings: streamReactionGrace.getSettings, getOfflineHint: streamReactionGrace.getOfflineHint
   });
   await chatTimerManager.initialize();
   // Detection remains restartable even if initial OAuth/IRC is unavailable.

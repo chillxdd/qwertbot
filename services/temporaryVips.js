@@ -82,7 +82,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       return settings;
     });
   }
-  async function acceptStreamEvent({ type, event, timestamp, messageId } = {}) {
+  async function acceptStreamEvent({ type, event, timestamp, messageId, graceMinutes } = {}) {
     if (!['stream.online', 'stream.offline'].includes(type)) return { ignored: true };
     const owner = String(event?.broadcaster_user_id || event?.broadcaster_id || '');
     if (!/^\d+$/.test(owner) || owner !== String(await getBroadcasterId() || '')) return { ignored: true };
@@ -91,10 +91,11 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
     if (id.length > 250) return { ignored: true };
     // Verified ingress only persists a wake hint. Reconciliation always reads
     // Twitch before changing a session or any badge, including after a restart.
-    await store.insert('stream_event', id, { broadcasterId: owner, type, timestamp: new Date(eventAt),
-      streamId: String(event?.id || ''), processed: false });
+    const storedEvent = await store.insert('stream_event', id, { broadcasterId: owner, type, timestamp: new Date(eventAt),
+      streamId: String(event?.id || ''), processed: false,
+      ...(Number.isInteger(graceMinutes) && graceMinutes >= 0 && graceMinutes <= 60 ? { graceMinutes } : {}) });
     schedule();
-    return { accepted: true };
+    return { accepted: true, ...(Number.isInteger(storedEvent?.graceMinutes) ? { graceMinutes: storedEvent.graceMinutes } : {}) };
   }
   async function savedSession(sessionId) {
     const current = await store.get('session', 'current');
@@ -126,10 +127,13 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       return { current: previous, verified: false, error: messageOf(err), retryAfterMs };
     }
     const settings = await getSettings();
-    const offlineAt = Math.max(0, ...signals.filter((row) => row.broadcasterId === owner && row.type === 'stream.offline').map((row) => Math.min(now(), finiteTime(row.timestamp))));
+    const offlineSignals = signals.filter((row) => row.broadcasterId === owner && row.type === 'stream.offline' &&
+      finiteTime(row.timestamp) >= finiteTime(previous?.segments?.at(-1)?.startedAt) && finiteTime(row.timestamp) <= now());
+    const offlineHint = offlineSignals[0];
+    const offlineAt = finiteTime(offlineHint?.timestamp);
     let result;
     try { result = reconcileVipSession(previous, { stream, observedAt: new Date(now()),
-      graceSeconds: settings.reconnectGraceMinutes * 60, offlineHintAt: offlineAt ? new Date(offlineAt) : null }); }
+      graceSeconds: (offlineHint?.graceMinutes ?? settings.reconnectGraceMinutes) * 60, offlineHintAt: offlineAt ? new Date(offlineAt) : null }); }
     catch (err) {
       const retryAfterMs = streamRetryDelay(err);
       await write('session_monitor', 'current', { verified: false, lastAttemptAt: new Date(now()), retryAt: new Date(now() + retryAfterMs), lastError: messageOf(err) }, guard);

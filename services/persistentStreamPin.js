@@ -312,6 +312,7 @@ function createPersistentPinManager({
       return {
         live: status.streamLive !== undefined ? Boolean(status.streamLive) : Boolean(status.live),
         streamId: String(status.currentStreamId || status.streamId || '').trim(),
+        reconnecting: status.streamReconnecting === true,
         title: String(status.currentStreamTitle || status.title || '').trim(),
         category: String(status.currentStreamCategory || status.category || status.gameName || '').trim()
       };
@@ -874,6 +875,7 @@ function createPersistentPinManager({
         stopMonitor();
         return;
       }
+      if (status.reconnecting) return;
       if (status.streamId) monitorStreamId = status.streamId;
       await reconcileNow('monitor');
     } catch (err) {
@@ -944,6 +946,7 @@ function createPersistentPinManager({
 
     if (status.streamId && status.streamId !== String(config.activeStreamId || '')) await resetForStream(status.streamId);
     startMonitor(status.streamId || config.activeStreamId || '');
+    if (status.reconnecting) return { live: true, enabled: true, streamId: status.streamId, reconnecting: true };
     try {
       await reconcileNow('startup_sync');
     } catch (err) {

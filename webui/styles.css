@@ -880,9 +880,8 @@ button.success{background:#16834a}
 .vip-settings-card h4{margin:0 0 16px;font-size:14px;color:var(--nb-text)}
 .vip-settings-card .detail{line-height:1.6}
 .vip-settings-card .vip-dialog-actions{flex-wrap:wrap}
-.vip-response-mode,.vip-grace-field{display:block;margin:14px 0;font-size:12px;font-weight:600;color:var(--nb-text-soft)}
-.vip-response-mode select,.vip-grace-field input{display:block;width:100%;box-sizing:border-box;margin:6px 0 0}
-.vip-grace-field{max-width:280px}
+.vip-response-mode{display:block;margin:14px 0;font-size:12px;font-weight:600;color:var(--nb-text-soft)}
+.vip-response-mode select{display:block;width:100%;box-sizing:border-box;margin:6px 0 0}
 .vip-settings-card .vip-response-token-help,.vip-settings-card .vip-response-preview output{background:var(--nb-surface-3)}
 .vip-booster-setup{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .vip-booster-setup .vip-settings-card{margin:0 0 12px}

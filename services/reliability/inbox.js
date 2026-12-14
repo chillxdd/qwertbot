@@ -58,7 +58,8 @@ function createInbox({ namespace, processJob, getCollection = collection, concur
         { state: { $in: ['dismissed', 'expired'] }, recoveryReceiptsClosed: { $ne: true } }
       ] }, { maxTimeMS: 5000, projection: { _id: 1, namespace: 1, messageId: 1, state: 1,
         createdAt: 1, claimId: 1, deliveryKey: 1, lastError: 1, sessionStreamId: 1, sessionStartedAt: 1,
-        'payload.timestamp': 1, 'payload.type': 1, 'payload.event.id': 1, 'payload.event.started_at': 1,
+        'payload.timestamp': 1, 'payload.type': 1, 'payload.event.id': 1, 'payload.event.started_at': 1, 'payload.streamReactionGraceMinutes': 1,
+        'payload.streamReactionGraceMinutes': 1,
         'steps.lifecycle': 1, recoveryReceiptsClosed: 1 } }).sort({ createdAt: 1 }).limit(1000).toArray();
       let expired = 0;
       for (const job of rows) {
@@ -190,6 +191,12 @@ function createInbox({ namespace, processJob, getCollection = collection, concur
       const expiredReason = staleReason(job, false);
       if (err?.expired || expiredReason) {
         state = 'expired'; patch.lastError = expiredReason || err.message;
+      } else if (Number.isFinite(err?.eventDeferredUntil) && err.eventDeferredUntil > 0 && !controller.signal.aborted) {
+        // Expected scheduled work, not a failure. Release the worker and
+        // checkpoint the original deadline instead of sleeping in a slot.
+        state = 'pending';
+        patch.availableAt = new Date(Math.max(Date.now() + 1, err.eventDeferredUntil));
+        patch.lastError = '';
       } else if (err?.reviewRequired || err?.deliveryState === 'UNKNOWN') {
         state = 'review'; patch.deliveryKey = err.deliveryKey || ''; patch.lastError = String(err.message).slice(0, 600);
       } else {
