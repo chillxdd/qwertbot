@@ -178,3 +178,38 @@ test('a durable logical lifecycle effect belongs to only one webhook, with retri
   assert.equal(await svc.claimLifecycleEffect(dup,{currentStreamId:'102'}),true);
   assert.equal(await svc.claimLifecycleEffect({messageId:'off',payload:{type:'stream.offline'}},status),true);
 });
+
+
+test('late offline observation and an earlier new physical start preserve the recap and suppress another live notification', async () => {
+  const f=fixture();try {
+    let m=await f.start();const initial=m.getStatus();
+    assert.ok(m.recordChatMessage({displayName:'viewer',rawMessage:'Keep the old window',twitchMessageId:'delayed-msg'}));
+    await m.flush();
+    const resume=f.now()+30000;
+    // Twitch emits the disconnect notification after the new physical stream
+    // started; the status endpoint still reports offline on that check.
+    const off=resume+1500;f.setTime(off);f.setStatus({live:false});
+    await m.noteStreamLifecycleEvent({type:'stream.offline',timestamp:off,graceMinutes:5});
+    assert.equal(m.getStatus().streamReconnecting,true);
+    assert.equal(m.getStatus().streamUptimeMs,null);
+    await m.shutdown();
+    f.setTime(off+30000);f.setStatus(live('102',resume));m=await f.start();
+    await m.noteStreamLifecycleEvent({type:'stream.online',event:{id:'102',started_at:new Date(resume).toISOString()},timestamp:f.now()});
+    const state=m.getStatus();
+    assert.equal(state.streamReconnecting,false);
+    assert.equal(state.currentStreamId,initial.currentStreamId);
+    assert.equal(state.physicalStreamId,'102');
+    assert.equal(state.streamUptimeMs,f.now()-resume);
+    assert.equal(state.windowId,initial.windowId);
+    assert.equal(state.messagesInWindow,1);
+    assert.equal(state.nextRecapAt,initial.nextRecapAt);
+    assert.equal(f.ended.length,0);assert.equal(f.final.length,0);
+    const online={payload:{type:'stream.online',timestamp:f.now(),event:{id:'102',started_at:new Date(resume).toISOString()}}};
+    assert.equal(decideLifecycleEffects(online,state).suppress,true);
+    const svc=createStreamReactionGrace({namespace:'test',now:f.now,getCollection:()=>({findOne:async()=>null})});
+    const offline={payload:{type:'stream.offline',timestamp:off,streamReactionGraceMinutes:5}};
+    const decision=await svc.plan(offline);
+    f.setTime(off+300000);
+    assert.equal((await svc.checkOffline(offline,decision,async()=>({live:true}))).suppress,true);
+  }finally{await f.close();}
+});

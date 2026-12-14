@@ -1458,6 +1458,9 @@ test('an offline or failed stream observation cannot become an immediate First g
 test('a stream transition after First selection cannot use the previous session quota or collection to grant VIP', async () => {
   for (const path of ['successfulQuota', 'selectedHead']) {
     const f = await streamFixture();
+    // This test requires a true replacement session, not a brief reconnect.
+    // With grace enabled, overlapping timestamps correctly retain the quota.
+    await f.manager.updateSettings({ reconnectGraceMinutes: 0 });
     const origin = f.clock.value;
     let candidate;
     if (path === 'successfulQuota') {
@@ -3368,4 +3371,34 @@ test('shared disconnect setting captured at ingress preserves First even if the 
   assert.equal(f.vips.has('11'), true);
   assert.equal(f.count('removeVip'), 0);
   assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
+});
+
+
+test('a late offline observation after the restarted stream began keeps the First winner and full quota', async () => {
+  const f = await streamFixture();
+  await collectedRedemption(f, f.event());
+  const original = (await f.store.get('grant', '11')).sessionId;
+  const resume = f.clock.value + 30000;
+  f.clock.value = resume + 1500;
+  f.offline();
+  await f.manager.acceptStreamEvent({ type: 'stream.offline', event: { broadcaster_user_id: '99' },
+    timestamp: f.clock.value, messageId: 'late-offline', graceMinutes: 5 });
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await f.store.get('session', 'current')).status, 'grace');
+  f.clock.value += 30000;
+  f.live('101', resume);
+  f.restart();
+  await f.manager.acceptStreamEvent({ type: 'stream.online', event: { broadcaster_user_id: '99', id: '101', started_at: new Date(resume).toISOString() },
+    timestamp: f.clock.value, messageId: 'late-online' });
+  await f.manager.runMaintenance({ scan: false });
+  const current = await f.store.get('session', 'current');
+  assert.equal(current.status, 'live');
+  assert.equal(current.streamId, '101');
+  assert.equal(current.sessionId, original);
+  assert.equal(f.vips.has('11'), true);
+  assert.equal(f.count('removeVip'), 0);
+  assert.equal((await f.manager.getState()).rewards[0].sessionSuccessful, 1);
+  assert.equal((await collectedRedemption(f, f.event('late-loser','12'))).failureReason, 'sessionLimit');
+  assert.equal(f.requests.get('late-loser').status,'CANCELED');
+  assert.equal(f.count('addVip'),1);
 });

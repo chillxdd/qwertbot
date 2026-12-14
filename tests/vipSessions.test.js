@@ -121,15 +121,38 @@ test('missed offline events merge only a provably short restart; a later differe
   assert.equal(sessionContainsRedemption(later.current, +previous.lastLiveAt), false);
 });
 
-test('overlapping stream start and offline observations never bind one redemption to two logical sessions', () => {
+test('a delayed offline observation after the new start keeps the same session without overlapping segment intervals', () => {
   const initial = observe(null, row(), base).current;
   const grace = observe(initial, null, base + 120000).current;
   const result = observe(grace, row('102', base + 90000), base + 180000);
-  assert.equal(result.closed.status, 'ended');
-  assert.equal(+result.closed.endedAt, base + 90000);
-  assert.equal(+result.closed.segments[0].endedAt, base + 90000);
-  assert.equal(sessionContainsRedemption(result.closed, base + 105000), false);
+  assert.equal(result.closed, null);
+  assert.equal(result.current.sessionId, initial.sessionId);
+  assert.equal(result.current.status, 'live');
+  assert.equal(+result.current.segments[0].endedAt, base + 90000);
+  assert.equal(+result.current.segments[1].startedAt, base + 90000);
   assert.equal(sessionContainsRedemption(result.current, base + 105000), true);
+});
+
+test('a late old-stream live response or a sub-second offline webhook cannot split a rapid reconnect', () => {
+  const initial = first();
+  const resumed = +initial.lastLiveAt - 250;
+  const at = +initial.lastLiveAt + 2500;
+  const result = observe(initial, row('102', resumed), at, { offlineHintAt: resumed + 900 });
+  assert.equal(result.closed, null);
+  assert.equal(result.current.sessionId, initial.sessionId);
+  assert.equal(+result.current.segments[0].endedAt, resumed);
+});
+
+test('a delayed observation does not merge a long unobserved gap or bypass zero grace', () => {
+  const initial = first();
+  const resumed = +initial.lastLiveAt + 3600000;
+  const grace = observe(initial, null, resumed + 1000).current;
+  const later = observe(grace, row('102', resumed), resumed + 2000);
+  assert.notEqual(later.current.sessionId, initial.sessionId);
+  assert.equal(later.closed.status, 'ended');
+  const shortStart = +initial.lastLiveAt + 1000;
+  const zero = observe(initial, row('102', shortStart), shortStart + 1000, { graceSeconds: 0, offlineHintAt: shortStart + 500 });
+  assert.notEqual(zero.current.sessionId, initial.sessionId);
 });
 
 test('a persisted later offline hint preserves a brief reconnect after a long bot outage', () => {

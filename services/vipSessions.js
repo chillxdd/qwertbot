@@ -131,10 +131,22 @@ function reconcileVipSession(previous, { stream, observedAt, graceSeconds = SESS
     : usableHint ?? (Number.isFinite(lastLiveAt) ? lastLiveAt : at);
   const graceEndsAt = current.status === 'grace' ? timestamp(current.graceEndsAt)
     : offlineAt + graceSeconds * 1000;
-  const continuous = sameStream || (live.startedAt >= offlineAt && live.startedAt < graceEndsAt);
+  // Get Streams.started_at is the physical start (often second precision),
+  // while an offline webhook/poll is an observation and can arrive late. An
+  // earlier physical start is not evidence of a long disconnect. In that
+  // overlap case require a recent previous live observation, rather than
+  // merging arbitrarily old sessions when the bot missed a long outage.
+  // Keep the persisted grace deadline and the exact-boundary/zero-grace rules.
+  const graceMs = graceEndsAt - offlineAt;
+  const overlapsRecentLive = live.startedAt < offlineAt && Number.isFinite(lastLiveAt) &&
+    live.startedAt - lastLiveAt < graceMs;
+  const continuous = sameStream || (graceMs > 0 && live.startedAt < graceEndsAt &&
+    (live.startedAt >= offlineAt || overlapsRecentLive));
   if (continuous) {
     const resumedAt = sameStream ? at : live.startedAt;
-    finishSegment(current, offlineAt);
+    // Clip the prior interval at the new start when evidence arrives out of
+    // order. A redemption can never fall into overlapping live segments.
+    finishSegment(current, Math.min(offlineAt, resumedAt));
     current.segments.push({ streamId: live.streamId, startedAt: new Date(resumedAt), endedAt: null });
     if (current.segments.length > MAX_SESSION_SEGMENTS) current.segments.splice(0, current.segments.length - MAX_SESSION_SEGMENTS);
     current.status = 'live'; current.streamId = live.streamId;

@@ -1248,6 +1248,18 @@ function createRecapManager({
     const same = previous && result.current?.sessionId === previous.sessionId;
     const wasGrace = previous?.status === 'grace';
     if (result.closed) {
+      console.log('[Stream Lifecycle] Confirmed session end.', {
+        previousStreamId: previous?.streamId || null,
+        logicalStreamId: savedRecapKey || currentStreamId || null,
+        nextStreamId: status.live ? status.streamId : null,
+        nextStreamStartedAt: status.live ? status.startedAt : null,
+        lastLiveAt: previous?.lastLiveAt || null,
+        offlineAt: result.closed.offlineAt || null,
+        graceEndsAt: result.closed.graceEndsAt || null,
+        checkedAt: new Date(at).toISOString(),
+        graceMinutes: minutes,
+        endedAt: result.closed.endedAt
+      });
       // Restore the saved window on a restart before handing its final tail to
       // permanent learning. Never clear a different stream's checkpoint.
       if (!streamLive) {
@@ -1279,13 +1291,22 @@ function createRecapManager({
       } catch (err) { continuity = previous; throw err; }
       if (continuity.status === 'grace') {
         clearRecapTimer(); clearLearningTimer();
-        if (!wasGrace) console.log('[Stream Lifecycle] Reconnect grace started; preserving recap and session state.');
+        if (!wasGrace) console.log('[Stream Lifecycle] Reconnect grace started; preserving recap and session state.', {
+          streamId: continuity.streamId, logicalStreamId: currentStreamId,
+          lastLiveAt: continuity.lastLiveAt, offlineAt: continuity.offlineAt,
+          graceEndsAt: continuity.graceEndsAt
+        });
       } else if (wasGrace || previous.streamId !== continuity.streamId || !streamStateInitialized) {
         markActiveStateDirty();
         await persistActiveState({ force: true });
         if (!recapPaused && !recapInProgress) scheduleRecapAt(Math.max(startupGraceUntil, nextRecapAt || at));
         schedulePendingLearning();
-        console.log('[Stream Lifecycle] Stream resumed; existing logical session retained.');
+        console.log('[Stream Lifecycle] Stream resumed; existing logical session retained.', {
+          previousStreamId: previous.streamId, streamId: continuity.streamId,
+          logicalStreamId: currentStreamId, startedAt: status.startedAt,
+          previousLastLiveAt: previous.lastLiveAt, offlineAt: previous.offlineAt,
+          graceEndsAt: previous.graceEndsAt, checkedAt: new Date(at).toISOString()
+        });
       }
     } else {
       // A confirmed new session gets a new recap key, even in the rare case
@@ -2281,7 +2302,8 @@ function createRecapManager({
       pausedRemainingMs: recapPaused ? pausedRemainingMs : null,
       streamSessionStartedAt: streamSessionStartedAt || null,
       twitchStreamStartedAt: twitchStreamStartedAt || null,
-      streamUptimeMs: streamLive && twitchStreamStartedAt ? Math.max(0, Date.now() - twitchStreamStartedAt) : null,
+      streamUptimeMs: streamLive && continuity?.status !== 'grace' && twitchStreamStartedAt
+        ? Math.max(0, Date.now() - twitchStreamStartedAt) : null,
       lastStreamStartedAt: lastStreamStartedAt || null,
       lastStreamEndedAt: lastStreamEndedAt || null,
       lastEndedStreamId: lastEndedStreamId || (lastStreamLifecycleEventType === 'offline' ? lastKnownPersistedStreamId : '') || null,

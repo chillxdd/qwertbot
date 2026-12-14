@@ -81,7 +81,12 @@ async function status() {
     $('qStatus').textContent = d.qwert.reconnecting ? 'RECONNECTING' : d.qwert.statusKnown ? (d.qwert.live ? 'LIVE' : 'OFFLINE') : 'CHECKING';
     $('qStatus').className = `value ${d.qwert.reconnecting ? 'warn' : d.qwert.live ? 'good' : d.qwert.statusKnown ? 'bad' : 'warn'}`;
     $('qDetail').innerHTML = `<a target="_blank" rel="noopener noreferrer" href="${esc(d.qwert.twitchUrl)}">Watch on Twitch</a><br><a target="_blank" rel="noopener noreferrer" href="https://www.youtube.com/@generalqwert/streams">Watch on YouTube</a>`;
-    $('streamMeta').innerHTML = d.qwert.live ? `<br><b>Title:</b> ${esc(d.qwert.title || 'Unknown')}<br><b>Category:</b> ${esc(d.qwert.category || 'Unknown')}<br><b>Uptime:</b> ${esc(uptime(d.qwert.uptimeMs))}` : '';
+    const streamTiming = d.qwert.reconnecting
+      ? (Number(d.qwert.reconnectDeadline) > Date.now()
+        ? `<b>Reconnect grace:</b> ${esc(uptime(d.qwert.reconnectDeadline - Date.now()))} remaining`
+        : '<b>Reconnect grace:</b> Awaiting Twitch confirmation')
+      : `<b>Uptime:</b> ${esc(uptime(d.qwert.uptimeMs))}`;
+    $('streamMeta').innerHTML = d.qwert.live ? `<br><b>Title:</b> ${esc(d.qwert.title || 'Unknown')}<br><b>Category:</b> ${esc(d.qwert.category || 'Unknown')}<br>${streamTiming}` : '';
 
     $('bStatus').textContent = d.bot.online ? 'ONLINE' : 'OFFLINE';
     $('bStatus').className = `value ${d.bot.online ? 'good' : 'bad'}`;
