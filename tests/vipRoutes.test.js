@@ -151,13 +151,13 @@ test('reward create and update allow only reward settings including the VIP type
     updateReward: async (id, input) => { calls.push(['update', id, input]); return {}; }
   } });
   await invoke('/vips/rewards', { body: { title: 'Permanent VIP', cost: 100000, vipType: 'permanent',
-    enabled: true, should_redemptions_skip_request_queue: true, broadcasterId: '999',
+    enabled: true, maxRedemptionsEnabled: true, maxRedemptions: 10, lifetimeSuccessful: 99, should_redemptions_skip_request_queue: true, broadcasterId: '999',
     configuredAt: '1990-01-01', durationSeconds: 1, rewardId: 'client-chosen-id', actor: 'owner' } });
   await invoke('/vips/rewards/:rewardId', { params: { rewardId: 'reward-1' }, body: {
     vipType: 'temporary', durationAmount: 7, durationUnit: 'days', paused: true, durationHistory: [{ corrupted: true }]
   } });
   assert.deepEqual(calls, [
-    ['create', { title: 'Permanent VIP', cost: 100000, enabled: true, vipType: 'permanent' }],
+    ['create', { title: 'Permanent VIP', cost: 100000, enabled: true, maxRedemptionsEnabled: true, maxRedemptions: 10, vipType: 'permanent' }],
     ['update', 'reward-1', { durationAmount: 7, durationUnit: 'days', paused: true, vipType: 'temporary' }]
   ]);
 });

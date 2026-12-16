@@ -33,6 +33,7 @@ function memoryStore(clock) {
   }
   return {
     docs, fault: null, async initialize() {},
+    async count(kind, fields) { return (await this.list(kind, fields, { limit: Infinity })).length; },
     async get(kind, id) { return clone(docs.get(key(kind, id)) || null); },
     async insert(kind, id, value) {
       if (!docs.has(key(kind, id))) docs.set(key(kind, id), { ...clone(value), id, createdAt: new Date(clock.value), updatedAt: new Date(clock.value) });
@@ -3401,4 +3402,54 @@ test('a late offline observation after the restarted stream began keeps the Firs
   assert.equal((await collectedRedemption(f, f.event('late-loser','12'))).failureReason, 'sessionLimit');
   assert.equal(f.requests.get('late-loser').status,'CANCELED');
   assert.equal(f.count('addVip'),1);
+});
+
+test('lifetime cap defaults off, includes prior grants, survives restart, and opens only the added places', async () => {
+  const f = await fixture({ duration: { vipType: 'permanent', durationAmount: null, durationUnit: null, durationSeconds: null } });
+  const reward = async () => (await f.manager.getState()).rewards[0];
+  const edit = changes => f.manager.updateReward('reward1', changes);
+  const redeem = i => f.manager.handleRedemption(f.event('sale'+i, String(100+i)));
+  assert.equal((await reward()).maxRedemptionsEnabled, false);
+  for (let i = 0; i < 9; i++) await redeem(i);
+  await edit({ maxRedemptionsEnabled: true, maxRedemptions: 10 });
+  assert.equal((await reward()).lifetimeSuccessful, 9);
+  await Promise.all([redeem(9), redeem(10)]);
+  assert.equal(f.count('addVip'), 10);
+  assert.equal(f.requests.get('sale10').status, 'CANCELED');
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  f.restart();
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal((await reward()).autoPausedReason, 'lifetime_limit');
+  await edit({ maxRedemptions: 12 });
+  assert.equal(f.rewards.get('reward1').is_paused, false);
+  assert.equal((await reward()).lifetimeSuccessful, 10);
+  await redeem(11); await redeem(12);
+  assert.equal((await reward()).lifetimeSuccessful, 12);
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  await edit({ paused: true });
+  await edit({ maxRedemptions: 14 });
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+  await edit({ paused: false, maxRedemptions: 12 });
+  await edit({ maxRedemptionsEnabled: false });
+  assert.equal(f.rewards.get('reward1').is_paused, false);
+  await edit({ maxRedemptionsEnabled: true });
+  assert.equal((await reward()).lifetimeSuccessful, 12);
+  assert.equal(f.rewards.get('reward1').is_paused, true);
+});
+
+test('failed Add refunds without consuming lifetime capacity and Twitch pause retries safely', async () => {
+  const f = await fixture();
+  await f.manager.updateReward('reward1', { maxRedemptionsEnabled: true, maxRedemptions: 1 });
+  f.faults.addVip = () => { throw apiError('Denied', 422); };
+  await f.manager.handleRedemption(f.event());
+  assert.equal(f.requests.get('redeem1').status, 'CANCELED');
+  delete f.faults.addVip;
+  f.faults.updateReward = () => { throw apiError('Unavailable', 503); };
+  await f.manager.handleRedemption(f.event('second','22'));
+  await f.manager.handleRedemption(f.event('third','33'));
+  assert.equal(f.requests.get('third').status, 'CANCELED');
+  assert.equal(f.vips.size, 1);
+  delete f.faults.updateReward;
+  await f.manager.runMaintenance({ scan: false });
+  assert.equal(f.rewards.get('reward1').is_paused, true);
 });

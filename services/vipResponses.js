@@ -106,6 +106,7 @@ function reasonText(outcome, failureReason) {
   if (failureReason === 'alreadyBooster') return 'You had active Booster VIP when this request was checked.';
   if (failureReason === 'sessionOffline') return 'This request was outside a verified live stream session.';
   if (failureReason === 'sessionEnded') return 'The stream session tied to this request has ended.';
+  if (failureReason === 'lifetimeLimit') return 'This reward has reached its maximum redemptions.';
   if (failureReason === 'sessionLimit') return 'This reward has already reached its limit for this stream session.';
   return 'VIP assignment could not be completed.';
 }

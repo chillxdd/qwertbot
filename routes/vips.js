@@ -57,7 +57,7 @@ function registerVipRoutes(app, { requireModSession, getDatabaseConnected, getVi
   function rewardInput(req) {
     const input = body(req);
     return { ...pick(input, ['title', 'prompt', 'cost', 'durationAmount', 'durationUnit',
-      'enabled', 'paused', 'globalCooldownSeconds', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input),
+      'enabled', 'paused', 'globalCooldownSeconds', 'maxRedemptionsEnabled', 'maxRedemptions', 'maxPerStream', 'maxPerUserPerStream']), ...vipType(input),
       ...(Object.hasOwn(input, 'responseMode') ? { responseMode: validateVipResponseMode(input.responseMode) } : {}),
       ...(Object.hasOwn(input, 'responses') ? { responses: validateVipResponsePatch(input.responses) } : {}) };
   }

@@ -49,7 +49,7 @@ function normalizeReward(input = {}, current = {}) {
   const prompt = String(merged.prompt || '').trim();
   if (!title || title.length > 45) throw problem('Reward title must contain 1–45 characters.');
   if (prompt.length > 200) throw problem('Reward description must be at most 200 characters.');
-  for (const field of ['enabled', 'paused']) {
+  for (const field of ['enabled', 'paused', 'maxRedemptionsEnabled']) {
     if (Object.hasOwn(input, field) && typeof input[field] !== 'boolean') throw problem(`${field} must be true or false.`);
   }
   const responseMode = input.responseMode ?? current.responseMode ?? (Object.keys(current).length ? 'override' : 'inherit');
@@ -60,6 +60,8 @@ function normalizeReward(input = {}, current = {}) {
     responses: normalizeVipResponses(input.responses === undefined ? {} : input.responses,
       current.responses || (Object.keys(current).length ? LEGACY_RESPONSES : DEFAULT_VIP_RESPONSES)),
     globalCooldownSeconds: integer(merged.globalCooldownSeconds ?? 0, 'Reward cooldown', 0, 604800),
+    maxRedemptionsEnabled: merged.maxRedemptionsEnabled === true,
+    maxRedemptions: integer(merged.maxRedemptions ?? 10, 'Maximum redemptions', 1, 1000000000),
     maxPerStream: integer(input.maxPerStream ?? (vipTypeOf(merged) === 'stream_session' && vipTypeOf(current) !== 'stream_session' ? 1 : merged.maxPerStream ?? 0), 'Per-stream limit', 0, 1000000000),
     maxPerUserPerStream: integer(merged.maxPerUserPerStream ?? 0, 'Per-viewer limit', 0, 1000000000) };
 }

@@ -58,6 +58,8 @@ function rewardView(saved, remote, settings = {}) {
     responses: normalizeVipResponses(saved?.responses || {}, saved ? LEGACY_RESPONSES : DEFAULT_VIP_RESPONSES),
     effectiveResponses: effectiveRewardResponses(saved, settings),
     globalCooldownSeconds: remote ? (remote.global_cooldown_setting?.is_enabled ? remote.global_cooldown_setting.global_cooldown_seconds : 0) : saved?.globalCooldownSeconds || 0,
+    maxRedemptionsEnabled: saved?.maxRedemptionsEnabled === true, maxRedemptions: saved?.maxRedemptions ?? 10,
+    autoPausePending: saved?.autoPausePending === true,
     maxPerStream: vipTypeOf(saved) === 'stream_session' ? saved?.maxPerStream ?? 1 : remote ? (remote.max_per_stream_setting?.is_enabled ? remote.max_per_stream_setting.max_per_stream : 0) : saved?.maxPerStream || 0,
     maxPerUserPerStream: remote ? (remote.max_per_user_per_stream_setting?.is_enabled ? remote.max_per_user_per_stream_setting.max_per_user_per_stream : 0) : saved?.maxPerUserPerStream || 0,
     lastError: remote?.should_redemptions_skip_request_queue ? 'This reward skips the request queue on Twitch. Save it here to restore refundable redemptions.' : saved?.autoPauseError || saved?.lastError || '' };

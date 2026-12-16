@@ -152,6 +152,13 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert.match(f.$('vipRewardPrompt').value, /no automatic expiry/);
     assert.equal(f.$('vipRewardDurationFields').hidden, true);
     assert.equal(f.$('vipRewardDurationAmount').disabled, true);
+    assert.equal(f.$('vipLifetimeEnabled').checked, false);
+    assert.equal(f.$('vipLifetimeMax').disabled, true);
+    f.$('vipLifetimeEnabled').checked = true;
+    await f.$('vipLifetimeEnabled').emit('change');
+    assert.equal(f.$('vipLifetimeFields').hidden, false);
+    assert.equal(f.$('vipLifetimeMax').disabled, false);
+    f.$('vipLifetimeMax').value = '12';
     f.$('vipRewardTitle').value = 'Golden VIP'; f.$('vipRewardPrompt').value = 'Our custom reward copy.';
     f.$('vipRewardType').value = 'temporary'; await f.$('vipRewardType').emit('change');
     f.$('vipRewardType').value = 'permanent'; await f.$('vipRewardType').emit('change');
@@ -159,6 +166,8 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     f.$('vipRewardCost').value = '12345'; f.$('vipRewardDurationAmount').value = '999999';
     await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
     assert.equal(f.calls[0].url, '/vips/rewards'); assert.equal(f.calls[0].body.vipType, 'permanent');
+    assert.equal(f.calls[0].body.maxRedemptionsEnabled, true);
+    assert.equal(f.calls[0].body.maxRedemptions, 12);
     assert.equal(Object.hasOwn(f.calls[0].body, 'durationAmount'), false);
     assert.equal(Object.hasOwn(f.calls[0].body, 'durationUnit'), false);
     assert.equal(f.$('vipMessage').textContent, 'VIP action remains pending. Check the result.');
@@ -381,6 +390,18 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     assert.equal(f.$('vipAttentionCount').textContent, 0);
   });
 
+  await t.test('a full lifetime reward shows its count and editing it keeps manual pause off', async (t) => {
+    const f = await fixture(t, { rewards: [{ rewardId: 'sale', configured: true, title: 'Permanent VIP',
+      vipType: 'permanent', cost: 50000, enabled: true, paused: true, autoPausedReason: 'lifetime_limit',
+      maxRedemptionsEnabled: true, maxRedemptions: 10, lifetimeSuccessful: 10 }] });
+    assert.match(f.$('vipRewardList').innerHTML, /10\/10 redeemed/);
+    assert.match(f.$('vipRewardList').innerHTML, /Automatically paused/);
+    await f.clickAction('edit-reward', 'sale');
+    assert.equal(f.$('vipRewardPaused').checked, false);
+    assert.equal(f.$('vipLifetimeEnabled').checked, true);
+    assert.equal(f.$('vipLifetimeMax').value, 10);
+  });
+
   await t.test('First! preset is an unsaved Stream Session reward with a successful-grant quota and inherited responses', async (t) => {
     const f = await fixture(t, { settings: { reconnectGraceMinutes: 5, responses: { ...DEFAULT_VIP_RESPONSES } }, session: { status: 'offline' } });
     await f.$('vipFirstPresetBtn').emit('click');
@@ -396,6 +417,7 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     await f.$('vipRewardForm').emit('submit'); await until(() => f.calls.length === 1 && !f.$('vipSaveRewardBtn').disabled);
     const body = f.calls[0].body;
     assert.equal(f.calls[0].url, '/vips/rewards'); assert.equal(body.vipType, 'stream_session'); assert.equal(body.maxPerStream, 1);
+    assert.equal(body.maxRedemptionsEnabled, false);
     assert.equal(body.responseMode, 'inherit'); assert(!Object.hasOwn(body, 'responses'));
     assert(!Object.hasOwn(body, 'durationAmount')); assert(!Object.hasOwn(body, 'durationUnit'));
   });

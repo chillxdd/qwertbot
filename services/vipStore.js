@@ -14,8 +14,12 @@ function createVipStore({ scope, getCollection = collection, now = () => Date.no
   };
   return {
     async initialize() {
+      await getCollection().createIndex({ kind: 1, vipScope: 1, rewardId: 1, phase: 1 }, { name: 'vip_reward_history' });
       await getCollection().createIndex({ kind: 1, vipScope: 1, status: 1, availableAt: 1 }, { name: 'vip_work' });
       await getCollection().createIndex({ kind: 1, vipScope: 1, expiresAt: 1 }, { name: 'vip_expiry' });
+    },
+    async count(kind, fields) {
+      return getCollection().countDocuments(query(kind, fields), { maxTimeMS: 5000 });
     },
     async get(kind, id) { return getCollection().findOne({ _id: key(kind, id) }, { maxTimeMS: 5000 }); },
     async insert(kind, id, value) {

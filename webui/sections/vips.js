@@ -607,7 +607,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
       const manuallyPaused = item.manualPaused ?? Boolean(item.paused && !item.autoPausedReason);
       const autoPaused = Boolean(item.autoPausedReason);
       const live = configured && item.enabled !== false && !manuallyPaused && !autoPaused;
-      const status = !configured ? 'Needs configuration' : item.enabled === false ? 'Disabled' : manuallyPaused ? 'Manually paused' : autoPaused ? 'Automatically paused' : 'Enabled';
+      const status = !configured ? 'Needs configuration' : item.enabled === false ? 'Disabled' : manuallyPaused ? 'Manually paused' : item.autoPausePending ? 'Twitch sync pending' : autoPaused ? 'Automatically paused' : 'Enabled';
       const limits = [];
       if (Number(item.globalCooldownSeconds) > 0) limits.push(`${Number(item.globalCooldownSeconds).toLocaleString()}s cooldown`);
       if (Number(item.maxPerStream) > 0 && !session) limits.push(`${Number(item.maxPerStream).toLocaleString()} per stream`);
@@ -621,10 +621,13 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
       const responseCount = RESPONSE_FIELDS.filter(([key]) => String(effective?.[key] || '').trim()).length;
       const responseSummary = configured ? `<div class="detail">Chat responses: ${responseMode(item) === 'inherit' ? 'Shared' : 'Custom'} · ${responsesOn ? `${responseCount} of ${RESPONSE_FIELDS.length} outcomes enabled` : 'Off'}</div>` : '';
       const quota = session && configured ? `<div class="vip-session-quota"><span class="help-title" tabindex="0" role="button" data-help="Counts VIPs granted in this session. Refunded attempts without a grant do not count. Removing a granted VIP does not reopen its place." aria-label="Session quota help">This session</span>: <strong>${esc(Number(item.sessionSuccessful || 0).toLocaleString())}${Number(item.maxPerStream) > 0 ? ` of ${esc(Number(item.maxPerStream).toLocaleString())}` : ''} redeemed</strong>${Number(item.maxPerStream) > 0 ? '' : ' · No session limit'}${Number(item.sessionReserved) > 0 ? ` · ${esc(Number(item.sessionReserved).toLocaleString())} pending` : ''}</div>` : '';
-      const autoReason = ['offline', 'not_live'].includes(item.autoPausedReason) ? 'Automatically paused while the stream is offline. It can resume when a live session is confirmed.'
+      const lifetime = item.maxRedemptionsEnabled
+        ? `<div class="vip-session-quota">All streams · <strong>${Number(item.lifetimeSuccessful || 0)}/${Number(item.maxRedemptions)} redeemed</strong>${item.lifetimeReserved ? ` · ${Number(item.lifetimeReserved)} pending` : ''}${live && !item.autoPausePending ? ' · Redemptions available' : ''}</div>` : '';
+      const autoReason = item.autoPausedReason === 'lifetime_limit' ? 'Maximum redemptions reached or reserved.'
+        : ['offline', 'not_live'].includes(item.autoPausedReason) ? 'Automatically paused while the stream is offline. It can resume when a live session is confirmed.'
         : ['session_limit', 'quota', 'session_full'].includes(item.autoPausedReason) ? 'Automatically paused because this session’s VIP quota is full or reserved by a request that is still resolving.'
           : autoPaused ? 'Automatically paused while session eligibility is checked.' : '';
-      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · <span class="help-title" tabindex="0" role="button" data-help="${esc(repeatHelp)}">${esc(configured ? entitlement(item) : 'VIP type not configured')}</span></div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, manuallyPaused ? 'Remove manual pause' : 'Pause manually') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">Configure this reward’s VIP settings to enable automation.</p>' : ''}${quota}${autoReason ? `<div class="detail warn">${esc(autoReason)}${manuallyPaused ? ' A manual pause is also active.' : ''}</div>` : ''}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
+      return `<article class="vip-reward-card"><div class="vip-reward-top"><div><div class="vip-reward-title"><strong>${esc(item.title || 'Untitled reward')}</strong>${badge(status, live ? 'good' : 'warn')}</div><div class="vip-reward-meta">${esc(Number(item.cost || 0).toLocaleString())} points · <span class="help-title" tabindex="0" role="button" data-help="${esc(repeatHelp)}">${esc(configured ? entitlement(item) : 'VIP type not configured')}</span></div></div><div class="vip-row-actions">${button('edit-reward', item.rewardId, configured ? 'Edit' : 'Configure VIP')}${configured ? button('pause-reward', item.rewardId, manuallyPaused ? 'Remove manual pause' : 'Pause manually') : ''}</div></div>${item.prompt ? `<p class="detail">${esc(item.prompt)}</p>` : ''}${limits.length ? `<div class="detail">${esc(limits.join(' · '))}</div>` : ''}${!configured ? '<p class="detail warn">Configure this reward’s VIP settings to enable automation.</p>' : ''}${quota}${lifetime}${autoReason ? `<div class="detail warn">${esc(autoReason)}${manuallyPaused ? ' A manual pause is also active.' : ''}</div>` : ''}${responseSummary}${item.lastError ? `<div class="detail bad">${esc(item.lastError)}</div>` : ''}</article>`;
     }).join('') || '<div class="vip-empty">No VIP rewards yet.</div>';
   }
 
@@ -755,6 +758,13 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $(`${prefix}Amount`).max = Math.floor(MAX_DURATION_SECONDS / unitSeconds);
   }
 
+  function showLifetimeLimit() {
+    const enabled = $('vipLifetimeEnabled').checked;
+    $('vipLifetimeFields').hidden = !enabled;
+    $('vipLifetimeMax').disabled = !enabled;
+  }
+  $('vipLifetimeEnabled').addEventListener('change', showLifetimeLimit);
+
   function openReward(rewardId = null, { first = false } = {}) {
     const reward = (state?.rewards || []).find((item) => item.rewardId === rewardId);
     const draft = reward || (first ? { title: 'First!', cost: 1, prompt: DEFAULT_REWARD_PROMPTS.stream_session, vipType: 'stream_session', maxPerStream: 1 } : null);
@@ -767,6 +777,9 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $('vipRewardDurationAmount').value = reward?.durationAmount || 7;
     $('vipRewardDurationUnit').value = DURATION_UNITS[reward?.durationUnit] ? reward.durationUnit : 'days';
     $('vipRewardCooldown').value = Number(reward?.globalCooldownSeconds || 0);
+    $('vipLifetimeEnabled').checked = draft?.maxRedemptionsEnabled === true;
+    $('vipLifetimeMax').value = draft?.maxRedemptions ?? 10;
+    showLifetimeLimit();
     $('vipRewardMaxPerStream').value = Number(draft?.maxPerStream || 0);
     $('vipRewardMaxPerUser').value = Number(reward?.maxPerUserPerStream || 0);
     $('vipRewardEnabled').checked = reward ? reward.enabled !== false : true;
@@ -874,6 +887,8 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
         enabled: $('vipRewardEnabled').checked,
         paused: $('vipRewardPaused').checked,
         globalCooldownSeconds: Number($('vipRewardCooldown').value),
+        maxRedemptionsEnabled: $('vipLifetimeEnabled').checked,
+        ...($('vipLifetimeEnabled').checked ? { maxRedemptions: Number($('vipLifetimeMax').value) } : {}),
         maxPerStream: Number($('vipRewardMaxPerStream').value),
         maxPerUserPerStream: Number($('vipRewardMaxPerUser').value),
         responseMode: $('vipRewardResponseMode').value,
