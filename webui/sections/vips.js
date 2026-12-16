@@ -304,7 +304,6 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
       $('vipBoosterEnabled').checked = settings.enabled === true;
       $('vipBoosterGuildId').value = settings.guildId || '';
       $('vipBoosterRemovalGrace').value = settings.removalGraceMinutes ?? 5;
-      $('vipBoosterSyncInterval').value = settings.syncIntervalMinutes ?? 10;
       $('vipBoosterResponsesEnabled').checked = responses.enabled === true;
       $('vipBoosterResponseGranted').value = responses.granted;
       $('vipBoosterResponseRemoved').value = responses.removed;
@@ -340,7 +339,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
       return `<tr><td><strong>${esc(member.twitchUsername || member.twitchUserId || 'Twitch account unavailable')}</strong><div class="detail">Discord: ${esc(member.discordUsername || member.discordUserId || 'Unknown')}</div>${member.discordUserId ? `<div class="detail">ID: ${esc(member.discordUserId)}</div>` : ''}${member.linked === false ? '<div class="detail warn">Unlinked · benefit cleanup pending</div>' : member.linkSource === 'manual' || member.source === 'manual' ? '<div class="detail">Moderator-verified link</div>' : ''}</td><td>${boost}</td><td>${badge(status, tone)}${paused ? '<div class="detail">Future Booster grants are paused for this viewer.</div>' : ''}${sources.length ? `<div class="detail">VIP benefits: ${esc(sources.join(' · '))}</div>` : ''}${member.removalDueAt ? `<div class="detail">Removal grace ends ${esc(date(member.removalDueAt))}. Other active VIP benefits remain.</div>` : ''}${member.error ? `<div class="detail bad">${esc(member.error)}</div>` : ''}</td><td>${esc(date(member.lastCheckedAt))}${member.boosting === null ? '<div class="detail warn">Boost eligibility is not confirmed.</div>' : ''}</td><td><div class="vip-row-actions">${actions.join('') || '<span class="detail">—</span>'}</div></td></tr>`;
     }).join('') || '<tr><td colspan="5" class="vip-empty">No linked members match this view. Viewers can link their accounts from the public page, or a moderator can add a verified link below.</td></tr>';
     const unlinked = Array.isArray(boosterState?.unlinkedBoosters) ? boosterState.unlinkedBoosters : [];
-    $('vipBoosterUnlinkedList').innerHTML = unlinked.map((member) => `<div class="vip-booster-unlinked-row"><div><strong>${esc(member.discordUsername || member.discordUserId || 'Discord booster')}</strong><div class="detail">Discord ID: ${esc(member.discordUserId || 'Unknown')}</div></div>${member.discordUserId ? button('booster-prefill', member.discordUserId, 'Add link') : ''}</div>`).join('') || '<div class="detail">No unlinked boosters were reported in the latest check.</div>';
+    $('vipBoosterUnlinkedList').innerHTML = unlinked.map((member) => `<div class="vip-booster-unlinked-row"><div><strong>${esc(member.discordUsername || member.discordUserId || 'Discord booster')}</strong><div class="detail">Discord ID: ${esc(member.discordUserId || 'Unknown')}</div></div>${member.discordUserId ? button('booster-prefill', member.discordUserId, 'Add link') : ''}</div>`).join('') || '<div class="detail">Use Check Boosters Now to scan for unlinked boosters.</div>';
   }
 
   function renderBoosters() {
@@ -356,7 +355,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $('vipBoosterLinkingStatus').className = `value ${linking.ready ? 'good' : 'warn'}`;
     $('vipBoosterLinkingDetail').textContent = `Twitch sign-in: ${linking.twitchReady ? 'ready' : 'not configured'} · Discord sign-in: ${linking.discordReady ? 'ready' : 'not configured'}. Viewers link their own accounts at /link-accounts.`;
     $('vipBoosterGlobalStatus').textContent = settings.enabled === true
-      ? connection.ready ? 'Booster VIP synchronization is enabled. The status below reflects the latest checks. Unknown or failed checks do not prove a boost ended.' : 'Booster VIP synchronization is enabled but the Discord connection needs attention. Existing eligibility is not treated as ended merely because a check failed.'
+      ? connection.ready ? 'Stream start checks all linked viewers. Stream end checks current Booster VIPs after reconnect grace. New links are checked individually.' : 'Booster VIP synchronization is enabled but the Discord connection needs attention. Existing eligibility is not treated as ended merely because a check failed.'
       : 'Booster VIP synchronization is off. Booster benefits end after the removal grace period; other VIP benefits remain.';
     if (boosterState.lastError) $('vipBoosterGlobalStatus').textContent += ` ${boosterState.lastError}`;
     $('vipBoosterUpdatedAt').textContent = `Last sync: ${date(boosterState.lastSyncAt)}`;
@@ -516,7 +515,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
     $('vipBoosterSaveSettingsBtn').disabled = busy || !boosterState;
     $('vipBoosterResetSettingsBtn').disabled = busy || !boosterSettingsDirty;
     $('vipBoosterManualLinkBtn').disabled = busy || !boosterState?.settings?.guildId || !$('vipBoosterManualVerified').checked;
-    for (const id of ['vipBoosterEnabled', 'vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterSyncInterval', 'vipBoosterResponsesEnabled', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved', 'vipBoosterManualDiscordId', 'vipBoosterManualTwitchUsername', 'vipBoosterManualVerified']) $(id).disabled = busy || !boosterState;
+    for (const id of ['vipBoosterEnabled', 'vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterResponsesEnabled', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved', 'vipBoosterManualDiscordId', 'vipBoosterManualTwitchUsername', 'vipBoosterManualVerified']) $(id).disabled = busy || !boosterState;
     updateRewardResponseMode();
     updateResponseSettingsMode();
     const confirming = (state?.redemptions || []).find((item) => item.redemptionId === confirmingRedemptionId);
@@ -930,11 +929,9 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
       const enabled = $('vipBoosterEnabled').checked;
       const guildId = $('vipBoosterGuildId').value.trim();
       const removalGraceMinutes = Number($('vipBoosterRemovalGrace').value);
-      const syncIntervalMinutes = Number($('vipBoosterSyncInterval').value);
       if ((enabled && !guildId) || (guildId && !/^\d{16,22}$/.test(guildId))) throw new Error('Enter a Discord server ID containing 16 to 22 digits before enabling Booster VIP.');
       if (!Number.isInteger(removalGraceMinutes) || removalGraceMinutes < 0 || removalGraceMinutes > 60) throw new Error('Removal grace must be a whole number from 0 to 60 minutes.');
-      if (!Number.isInteger(syncIntervalMinutes) || syncIntervalMinutes < 1 || syncIntervalMinutes > 60) throw new Error('The fallback check interval must be a whole number from 1 to 60 minutes.');
-      await mutate('/vips/boosters/settings', { enabled, guildId, removalGraceMinutes, syncIntervalMinutes, responses: boosterResponsesPayload() }, {
+      await mutate('/vips/boosters/settings', { enabled, guildId, removalGraceMinutes, responses: boosterResponsesPayload() }, {
         method: 'PATCH', target: 'vipBoosterSettingsMessage', success: 'Booster settings saved.', reload: reloadBoostersAndVips,
         afterSave: () => { boosterSettingsDirty = false; }
       });
@@ -1083,7 +1080,7 @@ export function initVipsSection({ $, esc, onOpenDiagnostics }) {
   };
   $('vipResetResponsesBtn').onclick = () => { loadResponseSettings(); $('vipResponsesUnsaved').textContent = ''; message('vipResponseSettingsMessage'); applyControls(); };
   const markBoosterDirty = () => { boosterSettingsDirty = true; renderBoosterSettings(); applyControls(); };
-  for (const id of ['vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterSyncInterval', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved']) $(id).addEventListener('input', markBoosterDirty);
+  for (const id of ['vipBoosterGuildId', 'vipBoosterRemovalGrace', 'vipBoosterResponseGranted', 'vipBoosterResponseRemoved']) $(id).addEventListener('input', markBoosterDirty);
   $('vipBoosterEnabled').onchange = markBoosterDirty;
   $('vipBoosterResponsesEnabled').onchange = markBoosterDirty;
   $('vipBoosterResponsePreviewType').onchange = renderBoosterPreview;

@@ -1266,7 +1266,7 @@ function createTemporaryVipManager({ channelName, getBroadcasterId, api, store: 
       const active = sources.filter((source) => boosterSourceActive(source, now()));
       let canRemove = !active.length;
       if (canRemove && typeof canRemoveBoosterVip === 'function') {
-        try { await guard(); canRemove = await canRemoveBoosterVip({ userId: grant.userId, sources }) === true; }
+        try { await guard(); canRemove = await canRemoveBoosterVip({ userId: grant.userId, sources, boosterOnly: reason === 'booster_ended' || grant.retainedByBoosters === true || vipTypeOf(grant) === 'booster' }) === true; }
         catch (_) { canRemove = false; }
       }
       if (!canRemove) {

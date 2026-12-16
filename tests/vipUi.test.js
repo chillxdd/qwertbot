@@ -566,14 +566,13 @@ test('VIP UI permanent rewards and recovery controls', async (t) => {
     f.$('vipBoosterGuildId').value = '123'; await f.$('vipBoosterSettingsForm').emit('submit');
     assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /16 to 22 digits/);
     f.$('vipBoosterGuildId').value = '123456789012345678';
-    f.$('vipBoosterSyncInterval').value = '61'; await f.$('vipBoosterSettingsForm').emit('submit');
-    assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /1 to 60/);
-    f.$('vipBoosterSyncInterval').value = '10'; f.$('vipBoosterResponseGranted').value = '{reward}';
+    assert.doesNotMatch(require('node:fs').readFileSync(require('node:path').join(__dirname, '../webui/index.html'), 'utf8'), /vipBoosterSyncInterval/);
+    f.$('vipBoosterResponseGranted').value = '{reward}';
     await f.$('vipBoosterSettingsForm').emit('submit'); assert.equal(f.calls.length, 0); assert.match(f.$('vipBoosterSettingsMessage').textContent, /unsupported token/);
     f.$('vipBoosterResponseGranted').value = '@{user} boosts {server} as {discord_user}.';
     f.setResponse({ success: true, message: 'Booster settings saved.' });
     await f.$('vipBoosterSettingsForm').emit('submit');
-    assert.deepEqual(f.calls[0], { url: '/vips/boosters/settings', method: 'PATCH', body: { enabled: true, guildId: '123456789012345678', removalGraceMinutes: 5, syncIntervalMinutes: 10, responses: { enabled: true, granted: '@{user} boosts {server} as {discord_user}.', removed: '' } } });
+    assert.deepEqual(f.calls[0], { url: '/vips/boosters/settings', method: 'PATCH', body: { enabled: true, guildId: '123456789012345678', removalGraceMinutes: 5, responses: { enabled: true, granted: '@{user} boosts {server} as {discord_user}.', removed: '' } } });
   });
 
   await t.test('Booster member status is escaped and manual linking requires verified ownership before its exact request', async (t) => {

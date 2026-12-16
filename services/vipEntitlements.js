@@ -32,7 +32,7 @@ function applyBoosterObservation(current, next) {
   }
   const everEligible = Boolean(current?.everEligible || next.eligible);
   let removalAt = null;
-  if (!next.eligible && everEligible) removalAt = current && !current.eligible && current.removalAt
+  if (!next.eligible && everEligible) removalAt = current && !current.eligible && current.removalAt && next.removalGraceMinutes > 0
     ? current.removalAt : new Date(time(next.observedAt) + next.removalGraceMinutes * 60000);
   return { changed: true, source: { ...next, everEligible,
     firstEligibleAt: current?.firstEligibleAt || (next.eligible ? next.observedAt : null),

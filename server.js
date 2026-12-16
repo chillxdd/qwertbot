@@ -315,10 +315,13 @@ if (channelName) {
     try { publicBaseUrl = new URL(TWITCH_REDIRECT_URI).origin; } catch (_) { /* The UI shows configuration is needed. */ }
   }
   viewerLinkService = createViewerLinkService({ channelName, publicBaseUrl,
-    onLinkChanged: () => boosterManager?.poke({ full: true }) });
+    onLinkChanged: link => boosterManager?.poke({ discordUserId: link.discordId }) });
   const boosterResponseSender = createBoosterResponseSender({ channelName, getBroadcasterId: getVipBroadcasterId,
     sendMessage: (channel, message) => chatClientProxy.say(channel, message) });
   boosterManager = createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks: viewerLinkService,
+    getStreamStatus: () => recapManager?.getStatus() || {},
+    expectsLiveNotice: () => eventSubReactionManager.planEvent('stream.online').some(r =>
+      r.actions?.some(a => a.enabled !== false && a.type === 'discord_notification')),
     discordApi: createDiscordMemberApi({ getExternalRetryAfter: discordBotService.getRestRetryAfter,
       onRateLimit: discordBotService.noteExternalRateLimit }), discordBot: discordBotService,
     twitchApi: vipApi, getBroadcasterId: getVipBroadcasterId,
@@ -408,6 +411,7 @@ const streamReactionGrace = createStreamReactionGrace({ namespace: channelName,
 eventSubInbox = registerEventSubRoutes(app, {
   channelName,
   streamReactionGrace,
+  afterOnlineReactions: id => boosterManager?.onlineReady(id),
   getRecapManager: () => recapManager,
   getEventSubReactionManager: () => eventSubReactionManager,
   getPersistentPinManager: () => persistentPinManager,
@@ -626,7 +630,7 @@ async function activateBot() {
     getAutomationSpacingStatus: (engine) => automationSpacingManager?.getStatus?.(engine) || { active: false },
     tryReserveAutomationSlot: (engine) => automationSpacingManager?.tryReserve?.(engine) || Promise.resolve({ allowed: false }),
     getNativeCommandResponse: (command, variant, variables) => getRenderedNativeResponse(channelName, command, variant, variables),
-    botUsername, onStreamEnded: reconcileRecovery,
+    botUsername, onStreamEnded: () => { boosterManager?.poke(); return reconcileRecovery(); },
     getReconnectSettings: streamReactionGrace.getSettings, getOfflineHint: streamReactionGrace.getOfflineHint
   });
   await chatTimerManager.initialize();

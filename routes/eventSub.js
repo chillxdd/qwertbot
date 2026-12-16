@@ -387,7 +387,7 @@ function formatEventSubForRecap(type, event) {
   }
 }
 
-function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, getVipManager, streamReactionGrace = null, channelName = process.env.TWITCH_CHANNEL || '' }) {
+function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManager, getPersistentPinManager, getVipManager, afterOnlineReactions = null, streamReactionGrace = null, channelName = process.env.TWITCH_CHANNEL || '' }) {
   const namespace = String(channelName).toLowerCase();
   const redemptionRecapFilter = createRedemptionRecapFilter();
   const subscriptionRecapFilter = createSubscriptionRecapFilter();
@@ -496,6 +496,12 @@ function registerEventSubRoutes(app, { getRecapManager, getEventSubReactionManag
         reactionManager?.handleEvent(type, event, { plan: plan.reactions, durableStep: step }));
       return { dispatched: plan.reactions.length > 0 };
     });
+    if (type === 'stream.online' && afterOnlineReactions) {
+      await step('booster_online_ready', async () => {
+        await afterOnlineReactions(String(event.id || ''));
+        return { queued: true };
+      });
+    }
     console.log(`[EventSub Inbox] Completed ${type} (${job.messageId}).`);
   } });
 

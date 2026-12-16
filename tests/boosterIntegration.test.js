@@ -67,6 +67,7 @@ async function fixture(t) {
   t.after(async () => { await manager.stop(); discordBot.stopPresence(); discordBot.setMemberTracking(false); });
   await manager.updateSettings({ enabled: true, guildId: GUILD });
   await manager.start();
+  manager.poke({ discordUserId: DISCORD });
   sockets[0].packet({ op: 10, d: { heartbeat_interval: 45000 } });
   sockets[0].packet({ op: 0, t: 'READY', s: 1, d: { session_id: 'mock-session', user: { id: '444444444444444444', username: 'QwertBot' } } });
   await manager.cycle();
@@ -82,7 +83,7 @@ async function fixture(t) {
     advance: (ms) => { currentTime += ms; } };
 }
 
-test('real Gateway member event wakes the reconciler before polling is due and ignores other guilds', async (t) => {
+test('Gateway member events never trigger automatic checks', async (t) => {
   const f = await fixture(t);
   assert.equal([...f.sources.values()][0].eligible, true);
   f.advance(1000); f.inactive();
@@ -91,13 +92,13 @@ test('real Gateway member event wakes the reconciler before polling is due and i
   assert.equal([...f.sources.values()][0].eligible, true);
   await f.event('GUILD_MEMBER_UPDATE', { guild_id: GUILD, user: { id: DISCORD } });
   await f.manager.cycle();
-  assert.equal([...f.sources.values()][0].eligible, false);
+  assert.equal([...f.sources.values()][0].eligible, true);
 });
 
-test('Gateway RESUMED causes fresh member reconciliation after missed events', async (t) => {
+test('Gateway RESUMED preserves the verified benefit without rescanning', async (t) => {
   const f = await fixture(t); f.advance(1000); f.inactive();
   await f.event('RESUMED', {}); await f.manager.cycle();
-  assert.equal([...f.sources.values()][0].eligible, false);
+  assert.equal([...f.sources.values()][0].eligible, true);
 });
 
 test('fresh grant preflight refuses stale positive eligibility when Discord is unavailable or the boost ended', async (t) => {

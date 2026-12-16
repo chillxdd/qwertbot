@@ -80,7 +80,8 @@ function fixture() {
   let manager = createDiscordBoosterVipManager(base);
   return { manager, base, calls, clock, records, sources, store, link, links, members, faults, gateway, discordBot,
     transitions, notices, ledger, shared, badges,
-    async enable(extra = {}) { await this.manager.updateSettings({ enabled: true, guildId: GUILD, ...extra }); },
+    async enable(extra = {}) { await this.manager.updateSettings({ enabled: true, guildId: GUILD, ...extra });
+      this.manager.poke({ discordUserId: DISCORD }); },
     advance(ms) { clock.value += ms; },
     restart() { this.manager.quiesce(); manager = createDiscordBoosterVipManager(base); this.manager = manager; return manager; },
     transition(type = 'granted', id = 'transition-1') {
@@ -113,7 +114,7 @@ test('verified boost grants a distinct durable source using the immutable link r
 
 test('Discord errors are unknown, retain the previous entitlement, and observe retry cooldown', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle();
-  f.advance(600001); f.faults.member = async () => { throw Object.assign(new Error('Discord is rate limited.'), { code: 'DISCORD_RATE_LIMITED', retryAfterMs: 120000 }); };
+  f.advance(600001); f.manager.poke({ discordUserId: DISCORD }); f.faults.member = async () => { throw Object.assign(new Error('Discord is rate limited.'), { code: 'DISCORD_RATE_LIMITED', retryAfterMs: 120000 }); };
   await f.manager.cycle(); const callCount = f.calls.filter(([kind]) => kind === 'member').length;
   assert.equal([...f.sources.values()][0].eligible, true);
   let state = await f.manager.getState(); assert.equal(state.members[0].boosting, null); assert.match(state.members[0].error, /rate limited/);
@@ -125,7 +126,7 @@ test('Discord errors are unknown, retain the previous entitlement, and observe r
 
 test('a confirmed member departure retires eligibility but an inaccessible guild never does', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle();
-  f.members.delete(DISCORD); f.advance(600001);
+  f.members.delete(DISCORD); f.advance(600001); f.manager.poke({ discordUserId: DISCORD });
   f.faults.guild = async () => { throw Object.assign(new Error('Server unavailable.'), { code: 'DISCORD_GUILD_UNAVAILABLE' }); };
   await f.manager.cycle(); assert.equal([...f.sources.values()][0].eligible, true);
   delete f.faults.guild; f.advance(30001); await f.manager.cycle();
@@ -134,7 +135,7 @@ test('a confirmed member departure retires eligibility but an inaccessible guild
 
 test('an incomplete member response cannot be interpreted as loss of a boost', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle();
-  f.advance(600001); f.members.get(DISCORD).hasPremiumSince = false; f.members.get(DISCORD).roles = [];
+  f.advance(600001); f.manager.poke({ discordUserId: DISCORD }); f.members.get(DISCORD).hasPremiumSince = false; f.members.get(DISCORD).roles = [];
   f.base.discordApi.getRoles = async () => [];
   await f.manager.cycle(); assert.equal([...f.sources.values()][0].eligible, true);
   assert.equal((await f.manager.getState()).members[0].boosting, null);
@@ -157,7 +158,7 @@ test('unlink, disable, and guild change irreversibly retire their own source gen
 test('re-enabling creates a new source without reviving retired settings', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle(); const old = [...f.sources.keys()][0];
   await f.manager.updateSettings({ enabled: false }); await f.manager.cycle();
-  await f.manager.updateSettings({ enabled: true }); await f.manager.cycle();
+  await f.manager.updateSettings({ enabled: true }); await f.manager.requestSync(); await f.manager.cycle();
   assert.equal(f.sources.get(old).retired, true);
   assert.ok([...f.sources.values()].some((row) => row.sourceId !== old && row.eligible));
 });
@@ -202,14 +203,14 @@ test('manual account links use server-resolved IDs and reject bots or missing me
 });
 
 test('discovery lists unlinked boosters without assigning their Twitch identity or VIP', async () => {
-  const f = fixture(); f.links.length = 0; await f.enable(); await f.manager.cycle();
+  const f = fixture(); f.links.length = 0; await f.enable(); await f.manager.requestSync(); await f.manager.cycle();
   const state = await f.manager.getState(); assert.equal(state.unlinkedBoosters.length, 1);
   assert.equal(state.unlinkedBoosters[0].discordUserId, DISCORD); assert.equal(f.sources.size, 0);
 });
 
 test('failed discovery does not convert an incomplete member list into lost VIPs', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle();
-  f.advance(600001); f.faults.page = async () => { throw Object.assign(new Error('Enable Server Members Intent.'), { code: 'DISCORD_ACCESS_DENIED' }); };
+  f.advance(600001); f.manager.poke({ discordUserId: DISCORD }); await f.manager.requestSync(); f.faults.page = async () => { throw Object.assign(new Error('Enable Server Members Intent.'), { code: 'DISCORD_ACCESS_DENIED' }); };
   await f.manager.cycle(); assert.equal([...f.sources.values()][0].eligible, true);
   assert.match((await f.manager.getState()).lastError, /Server Members Intent/);
 });
@@ -267,16 +268,16 @@ test('response templates are single-line, limited, token-safe, and never become 
   assert.equal(renderBoosterResponse({ enabled: true, granted: '{user}' }, 'granted', { user: '/vip attacker' }), 'viewer');
 });
 
-test('idle 30-second maintenance makes no Discord requests before the configured fallback interval', async () => {
+test('idle maintenance never polls Discord even after the legacy fallback interval', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle();
   const reads = () => f.calls.filter(([kind]) => ['guild', 'roles', 'member', 'page'].includes(kind)).length;
   const before = reads(); f.advance(30000); await f.manager.cycle(); assert.equal(reads(), before);
-  f.advance(600000); await f.manager.cycle(); assert.ok(reads() > before);
+  f.advance(600000); await f.manager.cycle(); assert.equal(reads(), before);
 });
 
 test('a durable verification cooldown survives restart and blocks new grants', async () => {
   const f = fixture(); await f.enable(); await f.manager.cycle(); const source = [...f.sources.values()][0];
-  f.advance(600001); f.faults.member = async () => { throw Object.assign(new Error('Cooldown'), { code: 'DISCORD_RATE_LIMITED', retryAfterMs: 120000 }); };
+  f.advance(600001); f.manager.poke({ discordUserId: DISCORD }); f.faults.member = async () => { throw Object.assign(new Error('Cooldown'), { code: 'DISCORD_RATE_LIMITED', retryAfterMs: 120000 }); };
   await f.manager.cycle(); delete f.faults.member; f.restart();
   assert.equal(await f.manager.canGrant({ source }), false);
   f.advance(120001); assert.equal(await f.manager.canGrant({ source }), true);
@@ -289,4 +290,105 @@ test('blanking a Booster outcome mutes its unsent queued notice', async () => {
   await f.manager.updateSettings({ responses: { granted: '' } }); delete f.faults.send; f.advance(30000);
   await f.manager.cycle(); assert.equal(f.notices.length, 0);
   assert.equal((await f.store.get('booster_notice', 'transition-1')).status, 'suppressed');
+});
+
+async function streamFixture() {
+  const f = fixture();
+  f.state = { streamStateInitialized: true, streamLive: true, currentStreamId: 's1', logicalStreamStartedAt: f.clock.value };
+  f.base.getStreamStatus = () => f.state;
+  f.base.expectsLiveNotice = () => true;
+  f.restart();
+  await f.manager.updateSettings({ enabled: true, guildId: GUILD });
+  f.checked = () => f.calls.filter(([name]) => name === 'member').map(call => call[2]);
+  f.open = async id => {
+    Object.assign(f.state, { streamLive: true, currentStreamId: id, logicalStreamStartedAt: f.clock.value });
+    await f.manager.onlineReady(id);
+    await f.manager.cycle();
+  };
+  return f;
+}
+
+test('live notification gates opening, restart and reconnect preserve it, end only checks holders', async () => {
+  const f = await streamFixture();
+  f.links.push({ ...f.link, id: 'link-2', revisionId: 'r2', twitchId: '456', discordId: OTHER_GUILD });
+  await f.manager.cycle();
+  assert.deepEqual(f.checked(), []);
+  await f.open('s1');
+  assert.deepEqual(f.checked(), [DISCORD, OTHER_GUILD]);
+  f.members.set(OTHER_GUILD, { ...f.members.get(DISCORD), id: OTHER_GUILD });
+  f.members.delete(DISCORD);
+  f.advance(3600000);
+  f.restart();
+  await f.manager.cycle();
+  f.state.streamReconnecting = true;
+  await f.manager.cycle();
+  f.state.streamReconnecting = false;
+  await f.manager.cycle();
+  assert.equal(f.checked().length, 2);
+  Object.assign(f.state, { streamLive: false, currentStreamId: '', lastStreamLifecycleEventType: 'offline',
+    lastEndedStreamId: 's1', lastStreamEndedAt: f.clock.value });
+  await f.manager.cycle();
+  await f.manager.cycle();
+  assert.deepEqual(f.checked(), [DISCORD, OTHER_GUILD, DISCORD]);
+  assert.equal([...f.sources.values()].some(x => x.active), false);
+});
+
+test('a new link checks only that member, loss during live waits until next opening', async () => {
+  const f = await streamFixture();
+  await f.open('s1');
+  f.advance(600000);
+  f.links.push({ ...f.link, id: 'link-2', revisionId: 'r2', twitchId: '456', discordId: OTHER_GUILD, createdAt: new Date(f.clock.value) });
+  f.members.set(OTHER_GUILD, { ...f.members.get(DISCORD), id: OTHER_GUILD });
+  f.manager.poke({ discordUserId: OTHER_GUILD });
+  await f.manager.cycle();
+  assert.deepEqual(f.checked(), [DISCORD, OTHER_GUILD]);
+  assert.equal([...f.sources.values()].filter(x => x.active).length, 2);
+  f.members.delete(DISCORD);
+  f.manager.poke({ discordUserId: DISCORD });
+  await f.manager.cycle();
+  assert.equal([...f.sources.values()][0].active, true);
+  f.advance(86400000);
+  await f.open('s2');
+  assert.equal([...f.sources.values()][0].active, false);
+  assert.equal([...f.sources.values()][0].removalGraceMinutes, 0);
+});
+
+test('a 3000 second cooldown defers work and delayed opening cannot remove a badge', async () => {
+  const f = await streamFixture();
+  await f.open('s1');
+  f.advance(86400000);
+  f.members.clear();
+  f.faults.member = () => { throw Object.assign(new Error('limited'), {code:'DISCORD_RATE_LIMITED',retryAfterMs:3000000}); };
+  await f.open('s2');
+  f.advance(2999999);
+  f.restart();
+  await f.manager.cycle();
+  assert.equal(f.checked().length, 2);
+  delete f.faults.member;
+  f.advance(2);
+  await f.manager.cycle();
+  assert.equal(f.checked().length, 3);
+  assert.equal([...f.sources.values()][0].active, true);
+});
+
+test('offline manual loss gets one targeted recheck when its grace expires', async () => {
+  const f = fixture();
+  await f.enable();
+  await f.manager.cycle();
+  f.advance(1000);
+  f.members.clear();
+  const original = f.base.vipManager.syncBoosterEntitlement;
+  const removalAt = new Date(f.clock.value + 300000);
+  f.base.vipManager.syncBoosterEntitlement = async input => ({ ...await original(input), removalAt });
+  f.manager.poke({ discordUserId: DISCORD });
+  await f.manager.cycle();
+  f.restart();
+  f.advance(299999);
+  await f.manager.cycle();
+  assert.equal(f.calls.filter(c => c[0] === 'member').length, 2);
+  f.advance(1);
+  await f.manager.cycle();
+  f.advance(600000);
+  await f.manager.cycle();
+  assert.equal(f.calls.filter(c => c[0] === 'member').length, 3);
 });

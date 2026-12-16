@@ -71,7 +71,7 @@ function createDiscordMemberApi({ token = process.env.DISCORD_BOT_TOKEN,
       if (!botToken) throw failure('Configure DISCORD_BOT_TOKEN before enabling Booster VIP.', 'DISCORD_NOT_CONFIGURED');
       const wait = retryAfter();
       if (wait > 0) throw failure('Discord is rate limited. Verification will retry after its cooldown.', 'DISCORD_RATE_LIMITED', { retryAfterMs: wait });
-      const spacing = 125 - (now() - lastRequestAt);
+      const spacing = 500 - (now() - lastRequestAt);
       if (spacing > 0) await sleep(spacing);
       lastRequestAt = now();
       let response;

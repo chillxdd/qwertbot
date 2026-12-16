@@ -46,6 +46,7 @@ function publicSettings(value) {
 }
 
 function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, discordApi, discordBot,
+  getStreamStatus = () => ({ streamStateInitialized: true, streamLive: false }), expectsLiveNotice = () => false,
   twitchApi, getBroadcasterId, store: suppliedStore, now = Date.now,
   withLock = withDistributedLock, operationContext = context, logger = console,
   sendResponseNotice = null, getResponseNoticeStatus = null } = {}) {
@@ -56,7 +57,31 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
   let timer = null;
   let wakeTimer = null;
   let inFlight = null;
-  let unsubscribe = null;
+  // A live cleanup can run only during the opening sweep. Late retries
+  // may still grant VIP, but must not take badges away during play.
+  const openingMs = 5 * 60000;
+  let verifying = null;
+  async function onlineReady(id) {
+    const status = getStreamStatus();
+    if (!id || !status.streamLive || !status.currentStreamId ||
+        ![status.currentStreamId, status.streamSegmentIds?.[0]].includes(id)) return;
+    await guard();
+    await store.set('booster_live_notice', status.currentStreamId, { ready: true });
+    poke();
+  }
+  function boundary() {
+    const state = getStreamStatus();
+    if (!state.streamStateInitialized || state.streamReconnecting) return '';
+    if (state.streamLive && state.currentStreamId) return 'start:' + state.currentStreamId;
+    if (!state.streamLive && state.lastEndedStreamId && state.lastStreamLifecycleEventType === 'offline')
+      return 'end:' + state.lastEndedStreamId;
+    return '';
+  }
+  function opening(key) {
+    const state = getStreamStatus();
+    return key.startsWith('start:') && boundary() === key &&
+      now() - stamp(state.logicalStreamStartedAt) < openingMs;
+  }
   let fullRequestedAt = 0;
   let discoveryRequested = false;
   let lastGatewayRetryAt = 0;
@@ -75,7 +100,7 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
     const patch = settingsPatch(Object.fromEntries(['enabled', 'guildId', 'removalGraceMinutes', 'syncIntervalMinutes', 'responses']
       .filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]])));
     if (!Number.isSafeInteger(row.generation) || row.generation < 1) throw invalid('Saved Booster settings need review before synchronization.', 503);
-    const result = { ...DEFAULT_SETTINGS, ...patch, generation: row.generation,
+    const result = { ...DEFAULT_SETTINGS, ...patch, enabledAt: row.enabledAt || row.createdAt, generation: row.generation,
       responses: { ...DEFAULT_BOOSTER_RESPONSES, ...(patch.responses || {}) } };
     if (result.enabled && !result.guildId) throw invalid('Enabled Booster VIP has no Discord Server ID. Check settings.', 503);
     return result;
@@ -132,25 +157,41 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
       code: 'DISCORD_RATE_LIMITED', retryAfterMs: retryAt - now(), status: 503
     });
   }
-  async function checkLink(link, config, roleIds) {
+  async function checkLink(link, config, roleIds, key) {
     const id = sourceId(config, link);
     const previous = await store.get('booster_observation', id);
     if (stamp(previous?.retryAt) > now()) return false;
     const startedAt = new Date(now());
     try {
-      const result = await readMember(config, link.discordId, roleIds, { verifyGuild: true });
+      const result = await readMember(config, link.discordId, roleIds);
       if (!await currentLink(link, config)) return false;
       await persistObservation(id, { linkId: link.id, guildId: config.guildId, generation: config.generation,
         twitchUserId: link.twitchId, discordUserId: link.discordId, boosting: result.boosting,
         discordUsername: result.member?.username || link.discord.username, lastCheckedAt: result.observedAt,
         error: '', retryAt: null });
       await guard();
-      await vipManager.syncBoosterEntitlement({ sourceId: id, guildId: config.guildId,
-        discordUserId: link.discordId, twitchUserId: link.twitchId,
-        username: link.twitch.login, displayName: link.twitch.displayName,
-        eligible: result.boosting, observedAt: result.observedAt,
-        removalGraceMinutes: config.removalGraceMinutes,
-        reason: result.boosting ? 'active_server_boost' : result.member ? 'boost_ended' : 'left_server' });
+      if (key && key !== boundary()) return false;
+      const ending = key.startsWith('end:');
+      const cleanup = ending || opening(key);
+      let verifyRemovalAt = null;
+      // An end check never creates a new grant. A manual or link check
+      // during a broadcast cannot turn a negative into a revocation.
+      if (!(ending && result.boosting) && (result.boosting || cleanup ||
+          (!getStreamStatus().streamLive && !getStreamStatus().streamReconnecting))) {
+        verifying = { id, key, boosting: result.boosting, at: now() };
+        try {
+          const source = await vipManager.syncBoosterEntitlement({ sourceId: id, guildId: config.guildId,
+            discordUserId: link.discordId, twitchUserId: link.twitchId,
+            username: link.twitch.login, displayName: link.twitch.displayName,
+            eligible: result.boosting, observedAt: result.observedAt,
+            removalGraceMinutes: cleanup ? 0 : config.removalGraceMinutes,
+            reason: result.boosting ? 'active_server_boost' : result.member ? 'boost_ended' : 'left_server' });
+          if (!cleanup && !result.boosting && stamp(source?.removalAt) > now()) {
+            verifyRemovalAt = source.removalAt;
+          }
+        } finally { verifying = null; }
+      }
+      await persistObservation(id, { ...(key ? { completedBoundary: key } : {}), verifyRemovalAt, syncCompletedAt: new Date(now()) });
       dirty.delete(link.discordId);
       return true;
     } catch (error) {
@@ -158,10 +199,11 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
       if (await currentLink(link, config)) await persistObservation(id, {
         linkId: link.id, guildId: config.guildId, generation: config.generation,
         twitchUserId: link.twitchId, discordUserId: link.discordId, boosting: null,
-        lastCheckedAt: startedAt, error: safeError(error), retryAt: new Date(now() + Math.max(30000, Number(error.retryAfterMs) || 0))
+        lastCheckedAt: startedAt, pendingBoundary: key || boundary(), error: safeError(error), retryAt: new Date(now() + Math.max(30000, Number(error.retryAfterMs) || 0))
       });
       // Unknown is kept in the observation ledger; it is deliberately never
       // converted to eligible:false in the entitlement lifecycle.
+      if (error.code === 'DISCORD_RATE_LIMITED') throw error;
       return false;
     }
   }
@@ -169,7 +211,6 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
     let scan = await store.get('booster_scan', config.guildId);
     if (scan?.generation !== config.generation) scan = null;
     if (stamp(scan?.retryAt) > now()) return scan.lastError || '';
-    if (!discoveryRequested && !scan?.cursor && stamp(scan?.completedAt) + config.syncIntervalMinutes * 60000 > now()) return;
     const scanStartedAt = scan?.cursor ? scan.startedAt : new Date(now());
     let cursor = scan?.cursor || '';
     for (let page = 0; page < 2; page++) {
@@ -205,7 +246,7 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
         break;
       }
     }
-    discoveryRequested = false;
+    discoveryRequested = Boolean(cursor);
   }
   async function notices() {
     if (typeof vipManager.getBoosterTransitions !== 'function') return;
@@ -276,23 +317,40 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
         await notices(); return;
       }
       const started = now();
+      if (!getStreamStatus().streamStateInitialized) return;
       const active = links.filter((link) => link.status === 'active');
       const observations = new Map((await list('booster_observation')).map((row) => [row.id, row]));
-      const due = active.filter((link) => {
-        const observation = observations.get(sourceId(config, link));
-        return (!observation || dirty.has(link.discordId) || stamp(observation.lastCheckedAt) < fullRequestedAt ||
-          stamp(observation.lastCheckedAt) + config.syncIntervalMinutes * 60000 <= now() ||
-          (observation.error && stamp(observation.retryAt) <= now())) && stamp(observation?.retryAt) <= now();
-      }).sort((a, b) => Number(dirty.has(b.discordId)) - Number(dirty.has(a.discordId)) ||
-        stamp(observations.get(sourceId(config, a))?.lastCheckedAt) - stamp(observations.get(sourceId(config, b))?.lastCheckedAt));
-      const scan = await store.get('booster_scan', config.guildId);
+      const key = boundary();
+      const state = getStreamStatus();
       const previousStatus = await store.get('booster_status', 'current');
-      const needDiscovery = stamp(scan?.retryAt) <= now() && (discoveryRequested || scan?.generation !== config.generation ||
-        scan?.cursor || stamp(scan?.completedAt) + config.syncIntervalMinutes * 60000 <= now());
-      // The 30-second worker mainly checks local due dates. With no event,
-      // overdue member, or scan work, it makes no Discord REST requests.
-      if ((!due.length && !needDiscovery && previousStatus?.guildId === config.guildId && previousStatus?.generation === config.generation) ||
-        (previousStatus?.guildId === config.guildId && stamp(previousStatus.retryAt) > now())) { await notices(); return; }
+      if (previousStatus?.guildId === config.guildId && stamp(previousStatus.retryAt) > now()) {
+        await notices(); return;
+      }
+      const ready = !key.startsWith('start:') || !expectsLiveNotice() ||
+        (await store.get('booster_live_notice', state.currentStreamId))?.ready;
+      const ending = key.startsWith('end:');
+      const holders = ending ? new Set((await vipManager.getBoosterEntitlements())
+        .filter(row => row.active || (row.ownsVip && row.vipType === 'booster')).map(row => row.twitchUserId)) : null;
+      const due = [];
+      for (const link of active) {
+        const observation = observations.get(sourceId(config, link));
+        if (stamp(observation?.retryAt) > now()) continue;
+        const linkedAt = stamp(link.createdAt);
+        const needsBoundary = key && ready && observation?.completedBoundary !== key &&
+          (ending ? holders.has(link.twitchId) && linkedAt <= stamp(state.lastStreamEndedAt)
+                  : linkedAt <= stamp(state.logicalStreamStartedAt));
+        const removalDue = !state.streamLive && !state.streamReconnecting &&
+          observation?.verifyRemovalAt && stamp(observation.verifyRemovalAt) <= now();
+        const targeted = removalDue || dirty.has(link.discordId) || (!observation && linkedAt > 0 &&
+          linkedAt >= stamp(config.enabledAt) && (!key || linkedAt > stamp(state.streamLive ? state.logicalStreamStartedAt : state.lastStreamEndedAt))) ||
+          (ready && observation?.error && observation.pendingBoundary === key) ||
+          stamp(observation?.syncCompletedAt || observation?.lastCheckedAt) < fullRequestedAt;
+        if (needsBoundary || targeted) due.push({ link, key: needsBoundary ? key : '' });
+      }
+      due.sort((a,b) => Number(dirty.has(b.link.discordId)) - Number(dirty.has(a.link.discordId)));
+      const scan = discoveryRequested ? await store.get('booster_scan', config.guildId) : null;
+      const needDiscovery = discoveryRequested && stamp(scan?.retryAt) <= now();
+      if (!due.length && !needDiscovery) { await notices(); return; }
       let guild;
       let roles;
       try {
@@ -303,14 +361,22 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
           guildFound: false, lastError: safeError(error), retryAt: new Date(now() + Math.max(30000, Number(error.retryAfterMs) || 0)) });
         await notices(); return;
       }
-      for (const link of due.slice(0, 25)) {
+      for (const work of due.slice(0, 10)) {
+        if (key !== boundary()) break;
         if (now() - started > 20000) break;
         await lease.assertOwned(); await guard();
         if ((await settings()).generation !== config.generation) break;
-        await checkLink(link, config, roles);
+        try { await checkLink(work.link, config, roles, work.key); }
+        catch (error) {
+          if (error.cancelled) throw error;
+          await guard();
+          await store.set('booster_status', 'current', { guildId: config.guildId, generation: config.generation,
+            lastError: safeError(error), retryAt: new Date(now() + Math.max(30000, Number(error.retryAfterMs) || 0)) });
+          return;
+        }
       }
       let discoveryError = scan?.lastError || '';
-      try { if (now() - started < 20000) discoveryError = await discover(config, roles, new Set(active.map((link) => link.discordId))) || ''; }
+      try { if (needDiscovery && now() - started < 20000) discoveryError = await discover(config, roles, new Set(active.map((link) => link.discordId))) || ''; }
       catch (error) {
         discoveryError = safeError(error);
         await guard(); await store.set('booster_scan', config.guildId, { guildId: config.guildId, generation: config.generation,
@@ -328,12 +394,30 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
   }
   // This callback runs inside the VIP lifecycle's lock. It must not acquire our
   // worker lock or call syncBoosterEntitlement, which would invert lock order.
-  async function canRemove({ userId }) {
+  async function canRemove({ userId, sources, boosterOnly = true }) {
     try {
+      const state = getStreamStatus();
+      if (sources) {
+        // Ordinary expiry of an unrelated VIP must not poll Discord.
+        if (!boosterOnly) return true;
+        if (verifying && !verifying.boosting && sources.some(row => row.sourceId === verifying.id) &&
+            (opening(verifying.key) || verifying.key.startsWith('end:') && boundary() === verifying.key)) {
+          const link = await viewerLinks.getLinkByTwitch(userId);
+          const config = await settings();
+          return Boolean(link && sourceId(config, link) === verifying.id && await currentLink(link, config) &&
+            boundary() === verifying.key);
+        }
+        if (!state.streamStateInitialized || state.streamLive || state.streamReconnecting) return false;
+      }
       const config = await settings();
       if (!config.enabled) return true;
       const link = await viewerLinks.getLinkByTwitch(userId);
       if (!link || link.status !== 'active') return true;
+      if (sources) {
+        const obs = await store.get('booster_observation', sourceId(config, link));
+        return obs?.boosting === false && !obs.error && stamp(obs.lastCheckedAt) >= now() - 60000 &&
+          !getStreamStatus().streamLive && !getStreamStatus().streamReconnecting && await currentLink(link, config);
+      }
       await checkCooldown(config, link);
       const roles = await discordApi.getRoles(config.guildId);
       const result = await readMember(config, link.discordId, roles, { verifyGuild: true });
@@ -350,6 +434,8 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
       const link = await viewerLinks.getLinkByTwitch(source.twitchUserId);
       if (!(link?.status === 'active' && link.discordId === source.discordUserId &&
         source.guildId === config.guildId && source.sourceId === sourceId(config, link))) return false;
+      if (verifying?.id === source.sourceId && verifying.boosting && now() - verifying.at < 30000)
+        return (!verifying.key || verifying.key === boundary()) && await currentLink(link, config);
       // A previously confirmed boost can keep an existing benefit through an
       // outage, but a new physical grant needs a fresh positive observation.
       await checkCooldown(config, link);
@@ -364,12 +450,12 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
       const previous = await settings();
       const next = { ...previous, ...patch, responses: { ...previous.responses, ...(patch.responses || {}) } };
       if (next.enabled && (!next.guildId || !discordApi.ready())) throw invalid('Set a Discord Server ID and DISCORD_BOT_TOKEN before enabling Booster VIP.');
-      if (next.enabled !== previous.enabled || next.guildId !== previous.guildId) next.generation = previous.generation + 1;
+      if (next.enabled !== previous.enabled || next.guildId !== previous.guildId) { next.generation = previous.generation + 1; next.enabledAt = new Date(now()); }
       await guard(); await store.set('booster_settings', 'current', next);
       return next;
     });
     discordBot?.setMemberTracking?.(saved.enabled);
-    poke({ full: true, discover: true });
+    poke();
     return publicSettings(saved);
   }
   async function requestSync() {
@@ -400,7 +486,7 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
   async function unlink(id) {
     await guard();
     await viewerLinks.unlinkLink(id, { actor: 'authenticated_webui', reason: 'moderator_unlinked' });
-    poke({ full: true });
+    poke();
     return { message: 'Accounts unlinked. Only Booster benefits from this link will end after the removal grace.' };
   }
   async function verify(id) {
@@ -467,29 +553,19 @@ function createDiscordBoosterVipManager({ channelName, vipManager, viewerLinks, 
     await store.initialize();
     await guard(); await store.insert('booster_settings', 'current', { ...DEFAULT_SETTINGS, responses: { ...DEFAULT_BOOSTER_RESPONSES } });
     running = true;
-    unsubscribe = discordBot?.onGuildEvent?.(({ type, data = {} }) => {
-      if (type === 'READY' || type === 'RESUMED') { poke({ full: true, discover: true }); return; }
-      // Events are hints only. REST verification supplies the evidence used by
-      // VIP decisions, so missing optional fields and event order are harmless.
-      void settings().then((config) => {
-        const guild = String(data.guild_id || data.id || '');
-        if (guild !== config.guildId) return;
-        poke({ discordUserId: data.user?.id || '', full: !data.user?.id, discover: !data.user?.id });
-      }).catch(() => {});
-    });
     const config = await settings(); discordBot?.setMemberTracking?.(config.enabled);
     timer = setInterval(() => {
       if (running) void operationContext.detached(() => cycle()).catch((error) => logger.warn?.('[Booster VIP]', safeError(error)));
     }, 30000);
     timer.unref?.();
-    poke({ full: true, discover: true });
+    poke();
   }
   function quiesce() {
     running = false; clearInterval(timer); timer = null; clearTimeout(wakeTimer); wakeTimer = null;
-    unsubscribe?.(); unsubscribe = null;
+
   }
   async function stop() { quiesce(); if (inFlight) await inFlight; }
-  return { start, quiesce, stop, cycle, poke, canRemove, canGrant, getState, updateSettings, requestSync,
+  return { start, quiesce, stop, cycle, onlineReady, poke, canRemove, canGrant, getState, updateSettings, requestSync,
     addManualLink, unlink, verify, setPaused, getSettings: async () => publicSettings(await settings()) };
 }
 
